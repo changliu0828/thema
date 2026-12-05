@@ -1,32 +1,39 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
-const usage = `usage: thema <command> [flags]
+var sources = []string{"slack", "github", "notion", "jira", "code"}
+
+var sourceList = strings.Join(sources, ", ")
+
+const itemPutArgs = "item put <topic> --url U --source S --title T --activity TS [--why W] [--by agent|user]"
+
+var usage = `usage: thema <command> [flags]
 
 commands:
   add <name> [-d description]
   ls
   show <topic>
   status <topic> <text>
-  item put <topic> --url U --source S --title T --activity TS [--why W] [--by agent|user]
+  ` + itemPutArgs + `
 
 every command accepts --json
-sources: slack, github, notion, jira, code
+sources: ` + sourceList + `
 TS is RFC 3339, for example 2026-12-05T10:00:00Z
 `
-
-var sources = map[string]bool{"slack": true, "github": true, "notion": true, "jira": true, "code": true}
 
 type handler func(s *Store, args []string, out io.Writer) error
 
@@ -64,20 +71,25 @@ func run(args []string, out, errw io.Writer, dbPath string) int {
 	return 0
 }
 
-// parse accepts flags before and after positional arguments.
-func parse(fs *flag.FlagSet, args []string) ([]string, error) {
+// parse registers --json, accepts flags before and after positional arguments,
+// and requires exactly want positional arguments. cmdUsage is shown when the count is wrong.
+func parse(fs *flag.FlagSet, args []string, want int, cmdUsage string) (pos []string, asJSON bool, err error) {
+	jsonFlag := fs.Bool("json", false, "output JSON")
 	fs.SetOutput(io.Discard)
-	var pos []string
 	for {
 		if err := fs.Parse(args); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if fs.NArg() == 0 {
-			return pos, nil
+			break
 		}
 		pos = append(pos, fs.Arg(0))
 		args = fs.Args()[1:]
 	}
+	if len(pos) != want {
+		return nil, false, errors.New("usage: thema " + cmdUsage)
+	}
+	return pos, *jsonFlag, nil
 }
 
 func writeText(out io.Writer, s string) {
@@ -94,47 +106,32 @@ func emit(out io.Writer, asJSON bool, v any, text func() string) error {
 	return err
 }
 
-func validBy(by string) error {
-	if by != "agent" && by != "user" {
-		return fmt.Errorf("--by must be agent or user, got %q", by)
-	}
-	return nil
-}
-
 func cmdAdd(s *Store, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("add", flag.ContinueOnError)
 	desc := fs.String("d", "", "description")
-	asJSON := fs.Bool("json", false, "output JSON")
-	pos, err := parse(fs, args)
+	pos, asJSON, err := parse(fs, args, 1, "add <name> [-d description]")
 	if err != nil {
 		return err
-	}
-	if len(pos) != 1 {
-		return errors.New("usage: thema add <name> [-d description]")
 	}
 	t, err := s.AddTopic(pos[0], *desc)
 	if err != nil {
 		return err
 	}
-	return emit(out, *asJSON, t, func() string { return fmt.Sprintf("added topic %q\n", t.Name) })
+	return emit(out, asJSON, t, func() string { return fmt.Sprintf("added topic %q\n", t.Name) })
 }
 
 func cmdLs(s *Store, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("ls", flag.ContinueOnError)
-	asJSON := fs.Bool("json", false, "output JSON")
-	pos, err := parse(fs, args)
+	_, asJSON, err := parse(fs, args, 0, "ls")
 	if err != nil {
 		return err
-	}
-	if len(pos) != 0 {
-		return errors.New("usage: thema ls")
 	}
 	topics, err := s.ListTopics()
 	if err != nil {
 		return err
 	}
 	var details []TopicDetail
-	if !*asJSON {
+	if !asJSON {
 		for _, t := range topics {
 			d, err := s.GetTopic(t.Name)
 			if err != nil {
@@ -143,74 +140,62 @@ func cmdLs(s *Store, args []string, out io.Writer) error {
 			details = append(details, d)
 		}
 	}
-	return emit(out, *asJSON, topics, func() string { return renderTopics(details, isTerminal(out)) })
+	return emit(out, asJSON, topics, func() string { return renderTopics(details, isTerminal(out)) })
 }
 
 func cmdShow(s *Store, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("show", flag.ContinueOnError)
-	asJSON := fs.Bool("json", false, "output JSON")
-	pos, err := parse(fs, args)
+	pos, asJSON, err := parse(fs, args, 1, "show <topic>")
 	if err != nil {
 		return err
-	}
-	if len(pos) != 1 {
-		return errors.New("usage: thema show <topic>")
 	}
 	d, err := s.GetTopic(pos[0])
 	if err != nil {
 		return err
 	}
-	return emit(out, *asJSON, d, func() string { return renderTopic(d) })
+	return emit(out, asJSON, d, func() string { return renderTopic(d) })
 }
 
 func cmdStatus(s *Store, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
-	asJSON := fs.Bool("json", false, "output JSON")
-	pos, err := parse(fs, args)
+	pos, asJSON, err := parse(fs, args, 2, "status <topic> <text>")
 	if err != nil {
 		return err
-	}
-	if len(pos) != 2 {
-		return errors.New("usage: thema status <topic> <text>")
 	}
 	u, err := s.SetStatus(pos[0], pos[1])
 	if err != nil {
 		return err
 	}
-	return emit(out, *asJSON, u, func() string { return fmt.Sprintf("status set on %q\n", u.Topic) })
+	return emit(out, asJSON, u, func() string { return fmt.Sprintf("status set on %q\n", u.Topic) })
 }
 
 func cmdItem(s *Store, args []string, out io.Writer) error {
 	if len(args) == 0 || args[0] != "put" {
-		return errors.New("usage: thema item put <topic> --url U --source S --title T --activity TS [--why W] [--by agent|user]")
+		return errors.New("usage: thema " + itemPutArgs)
 	}
 	fs := flag.NewFlagSet("item put", flag.ContinueOnError)
 	url := fs.String("url", "", "item URL (required)")
-	source := fs.String("source", "", "slack, github, notion, jira or code (required)")
+	source := fs.String("source", "", sourceList+" (required)")
 	title := fs.String("title", "", "item title (required)")
 	activity := fs.String("activity", "", "last activity time, RFC 3339 (required)")
 	why := fs.String("why", "", "why the item belongs to the topic")
 	by := fs.String("by", "user", "agent or user")
-	asJSON := fs.Bool("json", false, "output JSON")
-	pos, err := parse(fs, args[1:])
+	pos, asJSON, err := parse(fs, args[1:], 1, itemPutArgs)
 	if err != nil {
 		return err
-	}
-	if len(pos) != 1 {
-		return errors.New("usage: thema item put <topic> --url U --source S --title T --activity TS [--why W] [--by agent|user]")
 	}
 	if *url == "" || *title == "" || *activity == "" {
 		return errors.New("--url, --title and --activity are required")
 	}
-	if !sources[*source] {
-		return fmt.Errorf("--source must be one of slack, github, notion, jira, code, got %q", *source)
+	if !slices.Contains(sources, *source) {
+		return fmt.Errorf("--source must be one of %s, got %q", sourceList, *source)
 	}
 	at, err := time.Parse(time.RFC3339, *activity)
 	if err != nil {
 		return fmt.Errorf("--activity must be RFC 3339: %w", err)
 	}
-	if err := validBy(*by); err != nil {
-		return err
+	if *by != "agent" && *by != "user" {
+		return fmt.Errorf("--by must be agent or user, got %q", *by)
 	}
 	action, err := s.PutItem(pos[0], Item{
 		Source: *source, URL: *url, Title: *title, LastActivityAt: stamp(at), AddedBy: *by, Why: *why,
@@ -223,14 +208,7 @@ func cmdItem(s *Store, args []string, out io.Writer) error {
 		URL    string `json:"url"`
 		Action string `json:"action"`
 	}{pos[0], *url, action}
-	return emit(out, *asJSON, res, func() string { return fmt.Sprintf("%s %s\n", action, *url) })
-}
-
-func dash(s string) string {
-	if s == "" {
-		return "-"
-	}
-	return s
+	return emit(out, asJSON, res, func() string { return fmt.Sprintf("%s %s\n", action, *url) })
 }
 
 func deref(p *string) string {
@@ -242,14 +220,11 @@ func deref(p *string) string {
 
 // short formats an RFC 3339 timestamp as local "MM-DD HH:MM". Empty gives "-".
 func short(ts string) string {
-	if ts == "" {
-		return "-"
-	}
 	t, err := time.Parse(time.RFC3339, ts)
 	if err != nil {
-		return ts
+		return cmp.Or(ts, "-")
 	}
-	return t.In(time.Local).Format("01-02 15:04")
+	return t.Local().Format("01-02 15:04")
 }
 
 func isTerminal(w io.Writer) bool {
@@ -277,11 +252,11 @@ func renderTopics(topics []TopicDetail, links bool) string {
 	}
 	width := 0
 	for _, t := range topics {
-		width = max(width, len([]rune(t.Name)))
+		width = max(width, utf8.RuneCountInString(t.Name))
 	}
 	var sb strings.Builder
 	for _, t := range topics {
-		fmt.Fprintf(&sb, "%-*s  %-11s  %s\n", width, t.Name, short(deref(t.LastUpdatedAt)), dash(t.Status))
+		fmt.Fprintf(&sb, "%-*s  %-11s  %s\n", width, t.Name, short(deref(t.LastUpdatedAt)), cmp.Or(t.Status, "-"))
 		for _, it := range t.Items {
 			title := it.Title
 			if links {
@@ -300,7 +275,7 @@ func renderTopic(d TopicDetail) string {
 		fmt.Fprintf(&sb, "%s\n", d.Description)
 	}
 	fmt.Fprintf(&sb, "updated: %s\n", short(deref(d.LastUpdatedAt)))
-	fmt.Fprintf(&sb, "status:  %s\n", dash(d.Status))
+	fmt.Fprintf(&sb, "status:  %s\n", cmp.Or(d.Status, "-"))
 	fmt.Fprintf(&sb, "items (%d):\n", len(d.Items))
 	for _, it := range d.Items {
 		mark := ""

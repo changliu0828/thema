@@ -12,8 +12,6 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-var now = func() time.Time { return time.Now().UTC() }
-
 func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 
 const schema = `
@@ -89,13 +87,9 @@ func OpenStore(path string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-type querier interface {
-	QueryRow(query string, args ...any) *sql.Row
-}
-
-func topicID(q querier, name string) (int64, error) {
+func topicID(db *sql.DB, name string) (int64, error) {
 	var id int64
-	err := q.QueryRow(`SELECT id FROM topics WHERE name = ?`, name).Scan(&id)
+	err := db.QueryRow(`SELECT id FROM topics WHERE name = ?`, name).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("topic %q not found", name)
 	}
@@ -111,7 +105,7 @@ func (s *Store) AddTopic(name, description string) (Topic, error) {
 	if name == "" {
 		return Topic{}, errors.New("topic name is empty")
 	}
-	t := Topic{Name: name, Description: description, CreatedAt: stamp(now())}
+	t := Topic{Name: name, Description: description, CreatedAt: stamp(time.Now())}
 	_, err := s.db.Exec(`INSERT INTO topics (name, description, created_at) VALUES (?, ?, ?)`,
 		t.Name, t.Description, t.CreatedAt)
 	if err != nil {
@@ -176,18 +170,22 @@ func (s *Store) GetTopic(name string) (TopicDetail, error) {
 // PutItem inserts or updates an item by URL. It returns "added", "updated" or "skipped".
 // A dropped URL is skipped. A URL that belongs to another topic is an error.
 func (s *Store) PutItem(topic string, it Item) (string, error) {
+	tid, err := topicID(s.db, topic)
+	if err != nil {
+		return "", err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = tx.Rollback() }()
-	tid, err := topicID(tx, topic)
-	if err != nil {
-		return "", err
-	}
-	var id, owner int64
+	var id int64
+	var owner string
 	var dropped bool
-	err = tx.QueryRow(`SELECT id, topic_id, dropped FROM items WHERE url = ?`, it.URL).Scan(&id, &owner, &dropped)
+	err = tx.QueryRow(`
+		SELECT i.id, t.name, i.dropped
+		FROM items i JOIN topics t ON t.id = i.topic_id
+		WHERE i.url = ?`, it.URL).Scan(&id, &owner, &dropped)
 	var action string
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -198,20 +196,15 @@ func (s *Store) PutItem(topic string, it Item) (string, error) {
 		action = "added"
 	case err != nil:
 		return "", err
-	case owner != tid:
-		var other string
-		if err := tx.QueryRow(`SELECT name FROM topics WHERE id = ?`, owner).Scan(&other); err != nil {
-			return "", err
-		}
-		return "", fmt.Errorf("url already belongs to topic %q", other)
+	case owner != topic:
+		return "", fmt.Errorf("url already belongs to topic %q", owner)
 	case dropped:
 		return "skipped", nil
 	default:
 		_, err = tx.Exec(`
-			UPDATE items SET source = ?, title = ?, last_activity_at = ?,
-			       why = CASE WHEN ? = '' THEN why ELSE ? END
+			UPDATE items SET source = ?, title = ?, last_activity_at = ?, why = COALESCE(NULLIF(?, ''), why)
 			WHERE id = ?`,
-			it.Source, it.Title, it.LastActivityAt, it.Why, it.Why, id)
+			it.Source, it.Title, it.LastActivityAt, it.Why, id)
 		action = "updated"
 	}
 	if err != nil {
@@ -230,7 +223,7 @@ func (s *Store) SetStatus(topic, status string) (Update, error) {
 	if err != nil {
 		return Update{}, err
 	}
-	u := Update{Topic: topic, Status: status, At: stamp(now())}
+	u := Update{Topic: topic, Status: status, At: stamp(time.Now())}
 	if _, err := s.db.Exec(`UPDATE topics SET status = ?, last_updated_at = ? WHERE id = ?`, u.Status, u.At, tid); err != nil {
 		return Update{}, err
 	}

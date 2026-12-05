@@ -108,12 +108,14 @@ func TestStatusReplacesPreviousAndUpdatesTime(t *testing.T) {
 func TestItemPutUpdatesExistingAndKeepsWhy(t *testing.T) {
 	db := newDB(t)
 	mustRun(t, db, "add", "t1")
-	args := []string{"item", "put", "t1", "--url", url1, "--source", "github", "--activity", ts1}
-	if out := mustRun(t, db, append(args, "--title", "old", "--why", "because")...); !strings.HasPrefix(out, "added") {
+	put := func(extra ...string) string {
+		base := []string{"item", "put", "t1", "--url", url1, "--source", "github"}
+		return mustRun(t, db, append(base, extra...)...)
+	}
+	if out := put("--title", "old", "--activity", ts1, "--why", "because"); !strings.HasPrefix(out, "added") {
 		t.Fatalf("unexpected output: %q", out)
 	}
-	args[len(args)-1] = "2026-12-06T10:00:00Z"
-	if out := mustRun(t, db, append(args, "--title", "new")...); !strings.HasPrefix(out, "updated") {
+	if out := put("--title", "new", "--activity", "2026-12-06T10:00:00Z"); !strings.HasPrefix(out, "updated") {
 		t.Fatalf("unexpected output: %q", out)
 	}
 	d := show(t, db, "t1")
