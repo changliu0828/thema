@@ -129,24 +129,85 @@ func TestItemPutSkipsDroppedURL(t *testing.T) {
 	mustRun(t, db, "add", "t1")
 	put := []string{"item", "put", "t1", "--url", url1, "--source", "github", "--title", "x", "--activity", ts1}
 	mustRun(t, db, put...)
-
-	s, err := OpenStore(db)
-	if err != nil {
-		t.Fatal(err)
+	if out := mustRun(t, db, "drop", url1); out != "dropped "+url1+"\n" {
+		t.Fatalf("unexpected output: %q", out)
 	}
-	if _, err := s.db.Exec(`UPDATE items SET dropped = 1 WHERE url = ?`, url1); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
+	if d := show(t, db, "t1"); len(d.Items) != 0 || len(d.DroppedURLs) != 1 || d.DroppedURLs[0] != url1 {
+		t.Fatalf("unexpected show after drop: %+v", d)
 	}
 
+	// The agent pushes the same URL again. The tool skips it.
 	if out := mustRun(t, db, put...); !strings.HasPrefix(out, "skipped") {
 		t.Fatalf("unexpected output: %q", out)
 	}
-	d := show(t, db, "t1")
-	if len(d.Items) != 0 || len(d.DroppedURLs) != 1 || d.DroppedURLs[0] != url1 {
-		t.Fatalf("unexpected show: %+v", d)
+	if d := show(t, db, "t1"); len(d.Items) != 0 || len(d.DroppedURLs) != 1 {
+		t.Fatalf("a dropped item came back: %+v", d)
+	}
+
+	// Dropping twice is fine.
+	mustRun(t, db, "drop", url1)
+}
+
+func TestDeleteItemLetsAgentAddItAgain(t *testing.T) {
+	db := newDB(t)
+	mustRun(t, db, "add", "t1")
+	put := []string{"item", "put", "t1", "--url", url1, "--source", "github", "--title", "x", "--activity", ts1}
+	mustRun(t, db, put...)
+	mustRun(t, db, "drop", url1)
+	if out := mustRun(t, db, "delete", "item", url1); out != `deleted item "`+url1+`"`+"\n" {
+		t.Fatalf("unexpected output: %q", out)
+	}
+	if d := show(t, db, "t1"); len(d.Items) != 0 || len(d.DroppedURLs) != 0 {
+		t.Fatalf("item is still there: %+v", d)
+	}
+	if out := mustRun(t, db, put...); !strings.HasPrefix(out, "added") {
+		t.Fatalf("a deleted item should be addable again: %q", out)
+	}
+}
+
+func TestDeleteTopicRemovesItsItems(t *testing.T) {
+	db := newDB(t)
+	mustRun(t, db, "add", "a")
+	mustRun(t, db, "add", "b")
+	put := []string{"item", "put", "a", "--url", url1, "--source", "github", "--title", "x", "--activity", ts1}
+	mustRun(t, db, put...)
+	mustRun(t, db, "item", "put", "a", "--url", url2, "--source", "slack", "--title", "y", "--activity", ts1)
+	mustRun(t, db, "drop", url2)
+	if out := mustRun(t, db, "delete", "topic", "a"); out != `deleted topic "a"`+"\n" {
+		t.Fatalf("unexpected output: %q", out)
+	}
+	mustFail(t, db, "not found", "show", "a")
+	// The URLs are free again, so another topic can take them.
+	mustRun(t, db, "item", "put", "b", "--url", url1, "--source", "github", "--title", "x", "--activity", ts1)
+	mustRun(t, db, "item", "put", "b", "--url", url2, "--source", "slack", "--title", "y", "--activity", ts1)
+	// The name is free again too. An archived topic can be deleted as well.
+	mustRun(t, db, "add", "a")
+	mustRun(t, db, "archive", "a")
+	mustRun(t, db, "delete", "topic", "a")
+}
+
+func TestArchiveHidesTopicFromLs(t *testing.T) {
+	db := newDB(t)
+	mustRun(t, db, "add", "a")
+	mustRun(t, db, "add", "b")
+	mustRun(t, db, "item", "put", "a", "--url", url1, "--source", "github", "--title", "x", "--activity", ts1)
+	if out := mustRun(t, db, "archive", "a"); out != `archived topic "a"`+"\n" {
+		t.Fatalf("unexpected output: %q", out)
+	}
+	mustRun(t, db, "archive", "a") // archiving twice is fine
+
+	var topics []Topic
+	if err := json.Unmarshal([]byte(mustRun(t, db, "ls", "--json")), &topics); err != nil {
+		t.Fatal(err)
+	}
+	if len(topics) != 1 || topics[0].Name != "b" {
+		t.Fatalf("archived topic is still listed: %+v", topics)
+	}
+	if out := mustRun(t, db, "ls"); !strings.HasPrefix(out, "b  ") || strings.Contains(out, "[github]") {
+		t.Fatalf("archived topic is still in the text output: %q", out)
+	}
+	if d := show(t, db, "a"); len(d.Items) != 1 {
+		t.Fatalf("show still works on an archived topic: %+v", d)
 	}
 }
 
@@ -179,6 +240,15 @@ func TestErrors(t *testing.T) {
 		{"bad activity", "RFC 3339", []string{"item", "put", "t1", "--url", url1, "--source", "github", "--title", "x", "--activity", "yesterday"}},
 		{"missing url", "required", []string{"item", "put", "t1", "--source", "github", "--title", "x", "--activity", ts1}},
 		{"unknown item command", "usage", []string{"item", "drop", "t1"}},
+		{"drop unknown url", "not found", []string{"drop", "https://example.com/nope"}},
+		{"drop without url", "usage", []string{"drop"}},
+		{"archive unknown topic", "not found", []string{"archive", "nope"}},
+		{"archive without topic", "usage", []string{"archive"}},
+		{"delete without kind", "usage", []string{"delete"}},
+		{"delete unknown kind", "usage", []string{"delete", "thing", "x"}},
+		{"delete topic without name", "usage", []string{"delete", "topic"}},
+		{"delete unknown topic", "not found", []string{"delete", "topic", "nope"}},
+		{"delete unknown item", "not found", []string{"delete", "item", "https://example.com/nope"}},
 		{"unknown flag", "not defined", []string{"ls", "--nope"}},
 	}
 	for _, tt := range tests {
@@ -221,7 +291,7 @@ func TestTextOutput(t *testing.T) {
 	if out := mustRun(t, db, "ls"); out != "no topics\n" {
 		t.Fatalf("unexpected ls: %q", out)
 	}
-	mustRun(t, db, "add", "t1")
+	mustRun(t, db, "add", "t1", "-d", "first topic")
 	mustRun(t, db, "item", "put", "t1", "--url", url1, "--source", "github", "--title", "Sync PR",
 		"--activity", ts1, "--by", "agent", "--why", "linked")
 	mustRun(t, db, "status", "t1", "ok")
@@ -236,10 +306,10 @@ func TestTextOutput(t *testing.T) {
 	out = mustRun(t, db, "ls")
 	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
 	if len(lines) != 4 ||
-		!strings.HasPrefix(lines[0], "t1  ") || !strings.HasSuffix(lines[0], "  ok") ||
+		!strings.HasPrefix(lines[0], "t1  ") || !strings.HasSuffix(lines[0], "  first topic") || strings.Contains(lines[0], "ok") ||
 		lines[1] != "  12-06 19:00  [slack] Launch thread" ||
 		lines[2] != "  12-05 19:00  [github] Sync PR" ||
-		!strings.HasPrefix(lines[3], "t2  ") {
+		!strings.HasPrefix(lines[3], "t2  ") || !strings.HasSuffix(lines[3], "  -") {
 		t.Fatalf("unexpected ls: %q", out)
 	}
 }

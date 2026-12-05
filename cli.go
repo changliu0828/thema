@@ -21,6 +21,8 @@ var sourceList = strings.Join(sources, ", ")
 
 const itemPutArgs = "item put <topic> --url U --source S --title T --activity TS [--why W] [--by agent|user]"
 
+const deleteArgs = "delete (topic <name> | item <url>)"
+
 var usage = `usage: thema <command> [flags]
 
 commands:
@@ -29,6 +31,9 @@ commands:
   show <topic>
   status <topic> <text>
   ` + itemPutArgs + `
+  drop <url>
+  archive <topic>
+  ` + deleteArgs + `
 
 every command accepts --json
 sources: ` + sourceList + `
@@ -54,6 +59,12 @@ func run(args []string, out, errw io.Writer, dbPath string) int {
 		h = cmdStatus
 	case "item":
 		h = cmdItem
+	case "drop":
+		h = cmdDrop
+	case "archive":
+		h = cmdArchive
+	case "delete":
+		h = cmdDelete
 	default:
 		writeText(errw, fmt.Sprintf("thema: unknown command %q\n\n%s", args[0], usage))
 		return 2
@@ -211,6 +222,64 @@ func cmdItem(s *Store, args []string, out io.Writer) error {
 	return emit(out, asJSON, res, func() string { return fmt.Sprintf("%s %s\n", action, *url) })
 }
 
+func cmdDrop(s *Store, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("drop", flag.ContinueOnError)
+	pos, asJSON, err := parse(fs, args, 1, "drop <url>")
+	if err != nil {
+		return err
+	}
+	if err := s.DropItem(pos[0]); err != nil {
+		return err
+	}
+	res := struct {
+		URL    string `json:"url"`
+		Action string `json:"action"`
+	}{pos[0], "dropped"}
+	return emit(out, asJSON, res, func() string { return "dropped " + pos[0] + "\n" })
+}
+
+func cmdArchive(s *Store, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("archive", flag.ContinueOnError)
+	pos, asJSON, err := parse(fs, args, 1, "archive <topic>")
+	if err != nil {
+		return err
+	}
+	if err := s.ArchiveTopic(pos[0]); err != nil {
+		return err
+	}
+	res := struct {
+		Topic  string `json:"topic"`
+		Action string `json:"action"`
+	}{pos[0], "archived"}
+	return emit(out, asJSON, res, func() string { return fmt.Sprintf("archived topic %q\n", pos[0]) })
+}
+
+func cmdDelete(s *Store, args []string, out io.Writer) error {
+	if len(args) == 0 || (args[0] != "topic" && args[0] != "item") {
+		return errors.New("usage: thema " + deleteArgs)
+	}
+	kind := args[0]
+	fs := flag.NewFlagSet("delete "+kind, flag.ContinueOnError)
+	pos, asJSON, err := parse(fs, args[1:], 1, deleteArgs)
+	if err != nil {
+		return err
+	}
+	if kind == "topic" {
+		err = s.DeleteTopic(pos[0])
+	} else {
+		err = s.DeleteItem(pos[0])
+	}
+	if err != nil {
+		return err
+	}
+	res := struct {
+		Kind   string `json:"kind"`
+		Target string `json:"target"`
+		Action string `json:"action"`
+	}{kind, pos[0], "deleted"}
+	return emit(out, asJSON, res, func() string { return fmt.Sprintf("deleted %s %q\n", kind, pos[0]) })
+}
+
 func deref(p *string) string {
 	if p == nil {
 		return ""
@@ -256,7 +325,7 @@ func renderTopics(topics []TopicDetail, links bool) string {
 	}
 	var sb strings.Builder
 	for _, t := range topics {
-		fmt.Fprintf(&sb, "%-*s  %-11s  %s\n", width, t.Name, short(deref(t.LastUpdatedAt)), cmp.Or(t.Status, "-"))
+		fmt.Fprintf(&sb, "%-*s  %-11s  %s\n", width, t.Name, short(deref(t.LastUpdatedAt)), cmp.Or(t.Description, "-"))
 		for _, it := range t.Items {
 			title := it.Title
 			if links {

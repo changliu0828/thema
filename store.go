@@ -213,6 +213,63 @@ func (s *Store) PutItem(topic string, it Item) (string, error) {
 	return action, tx.Commit()
 }
 
+// execOnItem runs a statement that takes an item URL and fails if no item matches.
+func (s *Store) execOnItem(query, url string) error {
+	res, err := s.db.Exec(query, url)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("item %q not found", url)
+	}
+	return nil
+}
+
+// DropItem flags an item as dropped. A later PutItem with the same URL is skipped.
+// Dropping an item twice is not an error.
+func (s *Store) DropItem(url string) error {
+	return s.execOnItem(`UPDATE items SET dropped = 1 WHERE url = ?`, url)
+}
+
+// DeleteItem removes an item for good, dropped or not. PutItem can add the URL again.
+func (s *Store) DeleteItem(url string) error {
+	return s.execOnItem(`DELETE FROM items WHERE url = ?`, url)
+}
+
+// DeleteTopic removes a topic and all of its items, dropped ones included.
+func (s *Store) DeleteTopic(name string) error {
+	tid, err := topicID(s.db, name)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.Exec(`DELETE FROM items WHERE topic_id = ?`, tid); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM topics WHERE id = ?`, tid); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ArchiveTopic hides a topic from ListTopics. Archiving twice keeps the first time.
+func (s *Store) ArchiveTopic(name string) error {
+	tid, err := topicID(s.db, name)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE topics SET archived_at = COALESCE(archived_at, ?) WHERE id = ?`, stamp(time.Now()), tid)
+	return err
+}
+
 // SetStatus replaces the topic's one-line status and sets its last_updated_at.
 func (s *Store) SetStatus(topic, status string) (Update, error) {
 	status = strings.TrimSpace(status)

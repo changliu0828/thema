@@ -37,7 +37,9 @@ A local terminal tool (TUI + CLI). It shows several concurrent pieces of work as
 - `thema show <topic> [--json]`: for the agent. Returns the description, last update time, existing items, dropped URLs and the last status.
 - `thema item put <topic> --url U --source S --title T --activity TS [--why W]`: insert or update by URL. Dropped URLs are skipped.
 - `thema status <topic> "one-line status"`: replace the status and set the last update time
-- `thema drop <url|id>`, `thema archive <topic>`
+- `thema drop <url>`: flag an item as dropped
+- `thema archive <topic>`: hide a topic from `ls`
+- `thema delete topic <name>`, `thema delete item <url>`: remove for good. Deleting a topic also deletes its items. A deleted item can be added again, so use `drop` to keep an item out.
 - No arguments: open the TUI
 
 Every command supports `--json`.
@@ -62,8 +64,8 @@ Every command supports `--json`.
 - Go project, SQLite, schema, `add`, `ls`, `show`, `item put`, `status`. All support `--json`.
 - Exit check: you can create a topic by hand, attach items, write a status and read it back.
 
-**Phase 2: Drop and archive**
-- `drop` and `archive`, plus unit tests for `dropped`.
+**Phase 2: Drop, archive and delete**
+- `drop`, `archive` and `delete`, plus unit tests for `dropped`.
 - Exit check: tests cover "a dropped item is not added again".
 
 **Phase 3: TUI**
