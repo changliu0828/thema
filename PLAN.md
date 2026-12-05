@@ -55,19 +55,28 @@ Every command supports `--json`.
 
 ## Phases
 
-**Phase 0: Skeleton**
+**Phase 0: Setup**
+- Install Go. Create `go.mod` and pin the Go version. Go is not installed on this machine yet.
+- Pick and pin the libraries: Bubble Tea v2, Bubbles, Lip Gloss and a SQLite driver. Check the SQLite driver before you pick it.
+- Add a `Makefile` with `build`, `test` and `lint`.
+- Lint with `gofmt`, `go vet` and `golangci-lint`. `golangci-lint` is not installed yet.
+- Add a `.gitignore` for the built binary.
+- Add one GitHub Actions workflow that runs build, test and lint on each push.
+- Exit check: `make build test lint` passes on an empty `thema` binary, and CI is green.
+
+**Phase 1: Skeleton**
 - Go project, SQLite, schema, `add`, `ls`, `show`, `item put`, `status`. All support `--json`.
 - Exit check: you can create a topic by hand, attach items, write a status and read it back.
 
-**Phase 1: `[new]` logic**
+**Phase 2: `[new]` logic**
 - `read`, `drop`, `archive`, plus unit tests for `[new]` and `dropped`.
 - Exit check: tests cover "a dropped item is not added again" and "`[new]` disappears after marking read".
 
-**Phase 2: TUI**
+**Phase 3: TUI**
 - Overview, fold and unfold, keys.
 - Exit check: you open it with real data and can read it clearly on one screen.
 
-**Phase 3: Connect Claude**
+**Phase 4: Connect Claude**
 - Write usage notes for Claude (a skill or a CLAUDE.md snippet). Claude reads `thema show --json`, searches Slack, Notion and code for activity since the last update, writes with `item put` and `--why`, and ends with `status`.
 - Use it on one real topic for a week.
 - Exit check: Claude pushes a Slack thread into a topic, and you see `[new]` in the TUI.
@@ -79,10 +88,10 @@ Every command supports `--json`.
 
 ## Open risks
 
-- **The one-line status is written by the agent.** A wrong one will mislead you. Every status must trace back to item links. Check this in phase 3.
-- **How long "update all topics" takes, and what it costs, is untested.** Phase 3 starts with one topic at a time.
+- **The one-line status is written by the agent.** A wrong one will mislead you. Every status must trace back to item links. Check this in phase 4.
+- **How long "update all topics" takes, and what it costs, is untested.** Phase 4 starts with one topic at a time.
 - **The topic count is an assumption: 8 to 15.**
 - **Undecided: whether the overview gets a "needs me" marker** (review requested, someone waiting for a reply).
 - **When the "added by agent" marker clears is my assumption: when you press `r`.** Not confirmed with you.
 - **Slack access uses your existing Slack MCP inside an interactive session. Not verified on its own.** Check company policy on sending chat content to an LLM. That is your call. I did not check it.
-- **The Go SQLite driver is not chosen or verified.**
+- **The Go SQLite driver is not chosen or verified.** Phase 0 chooses and checks it.
