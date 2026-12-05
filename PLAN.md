@@ -19,6 +19,7 @@ A local terminal tool (TUI + CLI). It shows several concurrent pieces of work as
 - **Foldable.** One row per topic. Expand a row to see its history.
 - **Not building:** an "unassigned PRs" queue, greying out stale topics, a confirmation inbox, a design tool, rule-based linking.
 - **Tech:** Go + Bubble Tea v2. Both gh-dash and slk list Bubble Tea v2 in their `go.mod`. gh-dash is a good reference to read: https://github.com/dlvhdr/gh-dash
+- **SQLite driver:** `modernc.org/sqlite`. It is pure Go, so it needs no cgo. Libraries are added when code first imports them.
 
 **Why "pull only", never "push":** From 11-01 to 12-04 you ran `com.chang.review-queue`. It generated review notes in bulk every day. Your words: the notes "pile up and nobody reads them". You uninstalled it on 12-04. So thema shows data only when you open it, and keeps the data small.
 
@@ -56,10 +57,9 @@ Every command supports `--json`.
 ## Phases
 
 **Phase 0: Setup**
-- Install Go. Create `go.mod` and pin the Go version. Go is not installed on this machine yet.
-- Pick and pin the libraries: Bubble Tea v2, Bubbles, Lip Gloss and a SQLite driver. Check the SQLite driver before you pick it.
+- Install Go and `golangci-lint`. Create `go.mod` and pin the Go version.
 - Add a `Makefile` with `build`, `test` and `lint`.
-- Lint with `gofmt`, `go vet` and `golangci-lint`. `golangci-lint` is not installed yet.
+- Lint with `gofmt` and `golangci-lint`. `golangci-lint` already includes `go vet`.
 - Add a `.gitignore` for the built binary.
 - Add one GitHub Actions workflow that runs build, test and lint on each push.
 - Exit check: `make build test lint` passes on an empty `thema` binary, and CI is green.
@@ -94,4 +94,3 @@ Every command supports `--json`.
 - **Undecided: whether the overview gets a "needs me" marker** (review requested, someone waiting for a reply).
 - **When the "added by agent" marker clears is my assumption: when you press `r`.** Not confirmed with you.
 - **Slack access uses your existing Slack MCP inside an interactive session. Not verified on its own.** Check company policy on sending chat content to an LLM. That is your call. I did not check it.
-- **The Go SQLite driver is not chosen or verified.** Phase 0 chooses and checks it.
