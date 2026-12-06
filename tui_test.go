@@ -113,11 +113,15 @@ func TestTUIShowsStatuses(t *testing.T) {
 			threadLine = l
 		}
 	}
-	if !strings.Contains(topicLine, " waiting ") {
+	if !strings.Contains(topicLine, "● waiting ") {
 		t.Fatalf("the topic row should show its status: %q", topicLine)
 	}
-	if !strings.Contains(prLine, "[github] approved") || !strings.Contains(threadLine, "[slack]  -") {
-		t.Fatalf("item rows should show source and status:\n%q\n%q", prLine, threadLine)
+	if !strings.Contains(prLine, "● approved ") || !strings.Contains(prLine, "[github]") ||
+		!strings.Contains(threadLine, "● - ") || !strings.Contains(threadLine, "[slack]") {
+		t.Fatalf("item rows should show status and source:\n%q\n%q", prLine, threadLine)
+	}
+	if head := ansi.Strip(m.View().Content); !strings.Contains(head, "TOPIC") || !strings.Contains(head, "DESCRIPTION") {
+		t.Fatalf("the column names are missing:\n%s", head)
 	}
 	// The description column lines up across sources.
 	col := func(line, at string) int { return ansi.StringWidth(line[:strings.Index(line, at)]) }

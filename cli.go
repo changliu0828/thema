@@ -38,37 +38,63 @@ const (
 	timeWidth   = 11 // "12-06 19:04"
 )
 
-func statusHelp() string {
-	var sb strings.Builder
-	fmt.Fprintf(&sb, "topic status: %s\n", strings.Join(topicStatuses, ", "))
-	sb.WriteString("item status, by source:\n")
-	for _, src := range sources {
-		fmt.Fprintf(&sb, "  %-7s %s\n", src+":", strings.Join(itemStatuses[src], ", "))
-	}
-	return sb.String()
-}
-
 const itemPutArgs = "item put <topic> --url U --source S --description D --updated TS [--status X]"
+
+const editArgs = "edit <topic> [-n name] [-d description]"
 
 const deleteArgs = "delete (topic <name> | item <url>)"
 
-var usage = `usage: thema <command> [flags]
+// commands is the list in the help text. A test checks that run knows each one.
+var commands = []struct{ usage, summary string }{
+	{"add <name> [-d description]", "create a topic"},
+	{"ls", "list the topics with their items"},
+	{"show <topic>", "show one topic in full"},
+	{"status <topic> <status>", "set the status of a topic"},
+	{"item put <topic> [flags]", "add an item, or update the one with the same URL"},
+	{editArgs, "change the name or the description of a topic"},
+	{"archive <topic>", "hide a topic from ls"},
+	{"unarchive <topic>", "show an archived topic again"},
+	{"delete topic <name>", "delete a topic and its items"},
+	{"delete item <url>", "delete one item"},
+	{"help", "show this text"},
+}
 
-commands:
-  add <name> [-d description]
-  ls
-  show <topic>
-  status <topic> <status>
-  ` + itemPutArgs + `
-  archive <topic>
-  ` + deleteArgs + `
+var usage = helpText()
 
-with no command, thema opens the TUI
-every command accepts --json
-sources: ` + sourceList + `
-TS is RFC 3339, for example 2026-12-05T10:00:00Z
+func helpText() string {
+	var sb strings.Builder
+	sb.WriteString("thema groups scattered work into topics and shows them on one screen.\n\n")
+	sb.WriteString("usage:\n")
+	sb.WriteString("  thema            open the TUI\n")
+	sb.WriteString("  thema <command>  run a command. Every command accepts --json\n\n")
 
-` + statusHelp()
+	sb.WriteString("commands:\n")
+	width := 0
+	for _, c := range commands {
+		width = max(width, len(c.usage))
+	}
+	for _, c := range commands {
+		fmt.Fprintf(&sb, "  %-*s  %s\n", width, c.usage, c.summary)
+	}
+
+	sb.WriteString("\nitem put flags:\n")
+	sb.WriteString("  --url U          the link. The same URL updates the item\n")
+	sb.WriteString("  --source S       " + strings.Join(sources, ", ") + "\n")
+	sb.WriteString("  --description D  one line about the item\n")
+	sb.WriteString("  --updated TS     last update time, RFC 3339, like 2026-12-05T10:00:00Z\n")
+	sb.WriteString("  --status X       optional. If left out, the old status stays\n")
+
+	sb.WriteString("\nstatuses:\n")
+	label := len("topic")
+	for _, src := range sources {
+		label = max(label, len(src))
+	}
+	fmt.Fprintf(&sb, "  %-*s  %s\n", label, "topic", strings.Join(topicStatuses, ", "))
+	for _, src := range sources {
+		fmt.Fprintf(&sb, "  %-*s  %s\n", label, src, strings.Join(itemStatuses[src], ", "))
+	}
+	return sb.String()
+}
 
 type handler func(s *Store, args []string, out io.Writer) error
 
@@ -82,6 +108,9 @@ func run(args []string, out, errw io.Writer, dbPath string) int {
 	}
 	var h handler
 	switch args[0] {
+	case "help", "-h", "--help":
+		writeText(out, usage)
+		return 0
 	case "add":
 		h = cmdAdd
 	case "ls":
@@ -92,14 +121,18 @@ func run(args []string, out, errw io.Writer, dbPath string) int {
 		h = cmdStatus
 	case "item":
 		h = cmdItem
+	case "edit":
+		h = cmdEdit
 	case "archive":
-		h = cmdArchive
+		h = topicCmd("archive", "archived", (*Store).ArchiveTopic)
+	case "unarchive":
+		h = topicCmd("unarchive", "unarchived", (*Store).UnarchiveTopic)
 	case "delete":
 		h = cmdDelete
 	case "tui":
 		h = cmdTUI
 	default:
-		writeText(errw, fmt.Sprintf("thema: unknown command %q\n\n%s", args[0], usage))
+		writeText(errw, fmt.Sprintf("thema: unknown command %q\nrun 'thema help' for the list of commands\n", args[0]))
 		return 2
 	}
 	s, err := OpenStore(dbPath)
@@ -253,20 +286,58 @@ func cmdItem(s *Store, args []string, out io.Writer) error {
 	return emit(out, asJSON, res, func() string { return fmt.Sprintf("%s %s\n", action, *url) })
 }
 
-func cmdArchive(s *Store, args []string, out io.Writer) error {
-	fs := flag.NewFlagSet("archive", flag.ContinueOnError)
-	pos, asJSON, err := parse(fs, args, 1, "archive <topic>")
+func cmdEdit(s *Store, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("edit", flag.ContinueOnError)
+	name := fs.String("n", "", "new name")
+	desc := fs.String("d", "", "new description. An empty value clears it")
+	pos, asJSON, err := parse(fs, args, 1, editArgs)
 	if err != nil {
 		return err
 	}
-	if err := s.ArchiveTopic(pos[0]); err != nil {
+	var newName, newDesc *string
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "n":
+			newName = name
+		case "d":
+			newDesc = desc
+		}
+	})
+	if newName == nil && newDesc == nil {
+		return errors.New("usage: thema " + editArgs)
+	}
+	if err := s.EditTopic(pos[0], newName, newDesc); err != nil {
 		return err
+	}
+	final := pos[0]
+	if newName != nil {
+		final = strings.TrimSpace(*newName)
 	}
 	res := struct {
 		Topic  string `json:"topic"`
 		Action string `json:"action"`
-	}{pos[0], "archived"}
-	return emit(out, asJSON, res, func() string { return fmt.Sprintf("archived topic %q\n", pos[0]) })
+	}{final, "edited"}
+	return emit(out, asJSON, res, func() string { return fmt.Sprintf("edited topic %q\n", final) })
+}
+
+// topicCmd builds the handler of a command that takes one topic name.
+// past is the verb in the past tense, for the output.
+func topicCmd(verb, past string, do func(*Store, string) error) handler {
+	return func(s *Store, args []string, out io.Writer) error {
+		fs := flag.NewFlagSet(verb, flag.ContinueOnError)
+		pos, asJSON, err := parse(fs, args, 1, verb+" <topic>")
+		if err != nil {
+			return err
+		}
+		if err := do(s, pos[0]); err != nil {
+			return err
+		}
+		res := struct {
+			Topic  string `json:"topic"`
+			Action string `json:"action"`
+		}{pos[0], past}
+		return emit(out, asJSON, res, func() string { return fmt.Sprintf("%s topic %q\n", past, pos[0]) })
+	}
 }
 
 func cmdDelete(s *Store, args []string, out io.Writer) error {

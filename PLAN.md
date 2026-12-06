@@ -46,7 +46,9 @@ A local terminal tool (TUI + CLI). It shows several concurrent pieces of work as
 - `thema show <topic> [--json]`: for the agent. Returns the description, last update time, existing items and the status.
 - `thema item put <topic> --url U --source S --description D --updated TS [--status X]`: insert or update by URL. On update, an empty `--status` keeps the old value.
 - `thema status <topic> <status>`: replace the topic status and set the last update time
+- `thema edit <topic> [-n name] [-d description]`: change the name or the description. A rename keeps the items. An empty `-d` clears the description. At least one flag is required.
 - `thema archive <topic>`: hide a topic from `ls`
+- `thema unarchive <topic>`: show an archived topic again
 - `thema delete topic <name>`, `thema delete item <url>`: remove for good. Deleting a topic also deletes its items. The agent can add a deleted item again.
 - No arguments: open the TUI
 
@@ -54,8 +56,9 @@ Every command supports `--json`.
 
 ## TUI
 
-- **Overview:** One row per topic. Shows the name, the status, the last status time and the description, like `thema ls`. It opens with every topic folded.
-- **Expanded:** Shows the item list (newest update first). Each item shows its time, source, status and description.
+- **Overview:** One row per topic. Shows the name, the status, the last status time and the description, like `thema ls`. A header names the columns. It opens with every topic folded.
+- **Expanded:** Shows the item list (newest update first). Each item shows its status, time, source and description.
+- **Colors:** A dot in front of each status follows the status. Green: approved, merged, done, resolved. Yellow: open, in-progress. Magenta: waiting. Blue: todo, draft. Red: closed. Grey: no status. It uses the 16 colors of the terminal theme. The selected row is shown in reverse video, without colors.
 - **Keys:** up/down or `j`/`k` move. Space or enter folds and unfolds. `x` deletes the selected item. `d` archives the selected topic, also from an item row. `o` opens the selected item in the browser, for http and https links only. `q` quits.
 - **Open it:** run `thema` with no command in a terminal. Without a terminal it prints the usage text.
 - **Not built:** reload while open. Start it again to see new data.

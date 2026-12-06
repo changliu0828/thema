@@ -191,6 +191,52 @@ func TestArchiveHidesTopicFromLs(t *testing.T) {
 	}
 }
 
+func TestUnarchiveShowsTopicInLsAgain(t *testing.T) {
+	db := newDB(t)
+	mustRun(t, db, "add", "a")
+	mustRun(t, db, "archive", "a")
+	if out := mustRun(t, db, "ls"); out != "no topics\n" {
+		t.Fatalf("archived topic is still listed: %q", out)
+	}
+	if out := mustRun(t, db, "unarchive", "a"); out != `unarchived topic "a"`+"\n" {
+		t.Fatalf("unexpected output: %q", out)
+	}
+	mustRun(t, db, "unarchive", "a") // unarchiving twice is fine
+	if out := mustRun(t, db, "ls"); !strings.HasPrefix(out, "a  ") {
+		t.Fatalf("topic is not listed after unarchive: %q", out)
+	}
+}
+
+func TestEditTopic(t *testing.T) {
+	db := newDB(t)
+	mustRun(t, db, "add", "a", "-d", "old")
+	mustRun(t, db, "add", "b")
+	mustRun(t, db, "item", "put", "a", "--url", url1, "--source", "github", "--description", "x", "--updated", ts1)
+
+	if out := mustRun(t, db, "edit", "a", "-d", "new"); out != `edited topic "a"`+"\n" {
+		t.Fatalf("unexpected output: %q", out)
+	}
+	if d := show(t, db, "a"); d.Description != "new" || d.Name != "a" {
+		t.Fatalf("description was not changed alone: %+v", d)
+	}
+
+	// A rename keeps the description and the items.
+	if out := mustRun(t, db, "edit", "a", "-n", " c "); out != `edited topic "c"`+"\n" {
+		t.Fatalf("unexpected output: %q", out)
+	}
+	mustFail(t, db, "not found", "show", "a")
+	if d := show(t, db, "c"); d.Description != "new" || len(d.Items) != 1 {
+		t.Fatalf("rename lost data: %+v", d)
+	}
+
+	// Both at once, flags after the topic, and an empty description clears it.
+	mustRun(t, db, "edit", "c", "-n", "a", "-d", "")
+	if d := show(t, db, "a"); d.Description != "" || len(d.Items) != 1 {
+		t.Fatalf("unexpected show: %+v", d)
+	}
+	mustRun(t, db, "edit", "a", "-n", "a") // the same name is fine
+}
+
 func TestItemPutRejectsURLFromOtherTopic(t *testing.T) {
 	db := newDB(t)
 	mustRun(t, db, "add", "a")
@@ -203,6 +249,7 @@ func TestItemPutRejectsURLFromOtherTopic(t *testing.T) {
 func TestErrors(t *testing.T) {
 	db := newDB(t)
 	mustRun(t, db, "add", "t1")
+	mustRun(t, db, "add", "t2")
 	good := []string{"--url", url1, "--source", "github", "--description", "x", "--updated", ts1}
 	tests := []struct {
 		name string
@@ -222,6 +269,13 @@ func TestErrors(t *testing.T) {
 		{"unknown item command", "usage", []string{"item", "nope", "t1"}},
 		{"archive unknown topic", "not found", []string{"archive", "nope"}},
 		{"archive without topic", "usage", []string{"archive"}},
+		{"unarchive unknown topic", "not found", []string{"unarchive", "nope"}},
+		{"unarchive without topic", "usage", []string{"unarchive"}},
+		{"edit without flags", "usage", []string{"edit", "t1"}},
+		{"edit without topic", "usage", []string{"edit", "-d", "x"}},
+		{"edit unknown topic", "not found", []string{"edit", "nope", "-d", "x"}},
+		{"edit to an empty name", "empty", []string{"edit", "t1", "-n", " "}},
+		{"edit to a taken name", "already exists", []string{"edit", "t1", "-n", "t2"}},
 		{"delete without kind", "usage", []string{"delete"}},
 		{"delete unknown kind", "usage", []string{"delete", "thing", "x"}},
 		{"delete topic without name", "usage", []string{"delete", "topic"}},
@@ -239,8 +293,29 @@ func TestUsage(t *testing.T) {
 	if _, errs, code := runCLI(t, db); code != 2 || !strings.Contains(errs, "usage:") {
 		t.Fatalf("no args: code %d, stderr %q", code, errs)
 	}
-	if _, errs, code := runCLI(t, db, "nope"); code != 2 || !strings.Contains(errs, "unknown command") {
+	if _, errs, code := runCLI(t, db, "nope"); code != 2 || !strings.Contains(errs, "unknown command") || !strings.Contains(errs, "thema help") {
 		t.Fatalf("unknown command: code %d, stderr %q", code, errs)
+	}
+}
+
+func TestHelp(t *testing.T) {
+	db := newDB(t)
+	for _, arg := range []string{"help", "-h", "--help"} {
+		out, errs, code := runCLI(t, db, arg)
+		if code != 0 || errs != "" || out != usage {
+			t.Fatalf("thema %s: code %d, stderr %q", arg, code, errs)
+		}
+	}
+	for _, want := range []string{"commands:", "item put flags:", "statuses:", "github  draft, open, approved, merged, closed"} {
+		if !strings.Contains(usage, want) {
+			t.Fatalf("help lacks %q:\n%s", want, usage)
+		}
+	}
+	// Every command in the list is a command that run knows.
+	for _, c := range commands {
+		if _, errs, _ := runCLI(t, db, strings.Fields(c.usage)[0]); strings.Contains(errs, "unknown command") {
+			t.Errorf("%q is in the help but run does not know it", c.usage)
+		}
 	}
 }
 

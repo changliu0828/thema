@@ -262,6 +262,40 @@ func (s *Store) ArchiveTopic(name string) error {
 	return err
 }
 
+// UnarchiveTopic shows an archived topic in ListTopics again.
+// Unarchiving a topic that is not archived is not an error.
+func (s *Store) UnarchiveTopic(name string) error {
+	tid, err := topicID(s.db, name)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE topics SET archived_at = NULL WHERE id = ?`, tid)
+	return err
+}
+
+// EditTopic changes the name or the description of a topic. A nil argument keeps the old value.
+func (s *Store) EditTopic(topic string, name, description *string) error {
+	tid, err := topicID(s.db, topic)
+	if err != nil {
+		return err
+	}
+	if name != nil {
+		trimmed := strings.TrimSpace(*name)
+		if trimmed == "" {
+			return errors.New("topic name is empty")
+		}
+		name = &trimmed
+	}
+	_, err = s.db.Exec(`UPDATE topics SET name = COALESCE(?, name), description = COALESCE(?, description) WHERE id = ?`,
+		name, description, tid)
+	if err != nil && name != nil {
+		if id, idErr := topicID(s.db, *name); idErr == nil && id != tid {
+			return fmt.Errorf("topic %q already exists", *name)
+		}
+	}
+	return err
+}
+
 // SetStatus replaces the topic's status and sets its last_updated_at.
 func (s *Store) SetStatus(topic, status string) (Update, error) {
 	tid, err := topicID(s.db, topic)
