@@ -115,11 +115,6 @@ func (m *model) current() (row, bool) {
 
 func (m *model) bodyHeight() int { return max(m.height-2, 1) }
 
-// move steps the cursor by dir. It stops at the first and last line.
-func (m *model) move(dir int) {
-	m.cursor = max(min(m.cursor+dir, len(m.rows())-1), 0)
-}
-
 // settle keeps the cursor on a real line and keeps it on screen.
 func (m *model) settle() {
 	m.cursor = max(min(m.cursor, len(m.rows())-1), 0)
@@ -190,7 +185,6 @@ func (m *model) archive() {
 		m.note = err.Error()
 		return
 	}
-	delete(m.expanded, name)
 	m.cursor = m.headerIndex(r.topic)
 	if err := m.reload(); err != nil {
 		m.note = err.Error()
@@ -209,9 +203,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "q", "ctrl+c":
 			return m, tea.Quit
 		case "up", "k":
-			m.move(-1)
+			m.cursor--
 		case "down", "j":
-			m.move(1)
+			m.cursor++
 		case "space", "enter":
 			m.toggle()
 		case "o":
@@ -256,10 +250,7 @@ func (m *model) fit(segs []seg, selected bool) string {
 	if !selected {
 		return line
 	}
-	if m.width > 0 {
-		line += strings.Repeat(" ", max(0, m.width-lipgloss.Width(line)))
-	}
-	return cursorStyle.Render(line)
+	return cursorStyle.Render(pad(line, m.width))
 }
 
 func pad(s string, width int) string {
@@ -275,13 +266,13 @@ func (m *model) line(r row, nameWidth int, selected bool) string {
 		}
 		return m.fit([]seg{
 			{marker + pad(t.Name, nameWidth) + "  " + pad(cmp.Or(t.Status, "-"), statusWidth), false},
-			{"  " + pad(short(deref(t.LastUpdatedAt)), 11) + "  ", true},
+			{"  " + pad(short(deref(t.LastUpdatedAt)), timeWidth) + "  ", true},
 			{cmp.Or(t.Description, "-"), false},
 		}, selected)
 	}
 	it := t.Items[r.item]
 	return m.fit([]seg{
-		{"    " + pad(short(it.LastUpdatedAt), 11) + "  ", true},
+		{"    " + pad(short(it.LastUpdatedAt), timeWidth) + "  ", true},
 		{itemSummary(it), false},
 	}, selected)
 }

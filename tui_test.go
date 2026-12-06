@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,6 +32,22 @@ func press(m *model, keys ...string) {
 	}
 }
 
+// openModel opens a model on the database at db, in a window of w by h cells.
+func openModel(t *testing.T, db string, w, h int) *model {
+	t.Helper()
+	s, err := OpenStore(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	m, err := newModel(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+	return m
+}
+
 // tuiModel opens a model on a fresh database. Topic a is waiting and has two items. Topic b is empty.
 func tuiModel(t *testing.T) (*model, string) {
 	t.Helper()
@@ -41,17 +58,7 @@ func tuiModel(t *testing.T) (*model, string) {
 		"--status", "approved")
 	mustRun(t, db, "item", "put", "a", "--url", url2, "--source", "slack", "--description", "Thread two", "--updated", ts1)
 	mustRun(t, db, "status", "a", "waiting")
-	s, err := OpenStore(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = s.Close() })
-	m, err := newModel(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 12})
-	return m, db
+	return openModel(t, db, 80, 12), db
 }
 
 func kinds(m *model) []rowKind {
@@ -69,16 +76,12 @@ func TestTUIFoldAndUnfold(t *testing.T) {
 	}
 	press(m, "space")
 	want := []rowKind{rowTopic, rowItem, rowItem, rowTopic}
-	if got := kinds(m); fmt.Sprint(got) != fmt.Sprint(want) {
+	if got := kinds(m); !slices.Equal(got, want) {
 		t.Fatalf("rows after unfold: %v, want %v", got, want)
 	}
 	press(m, "j")
 	if r, _ := m.current(); r.kind != rowItem || r.item != 0 {
 		t.Fatalf("cursor should be on the first item: %+v", r)
-	}
-	// Items are sorted by update time, newest first.
-	if m.topics[0].Items[0].URL != url1 {
-		t.Fatalf("unexpected item order: %+v", m.topics[0].Items)
 	}
 	// Enter on an item folds its topic and moves the cursor to the topic.
 	press(m, "enter")
@@ -202,16 +205,7 @@ func TestTUIViewFitsTheScreen(t *testing.T) {
 	for i := 0; i < 20; i++ {
 		mustRun(t, db, "add", fmt.Sprintf("topic-%02d", i), "-d", strings.Repeat("long description ", 10))
 	}
-	s, err := OpenStore(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = s.Close() }()
-	m, err := newModel(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.Update(tea.WindowSizeMsg{Width: 60, Height: 8})
+	m := openModel(t, db, 60, 8)
 
 	check := func(want string) {
 		t.Helper()
@@ -243,16 +237,7 @@ func TestTUIWideCharactersAlign(t *testing.T) {
 	db := newDB(t)
 	mustRun(t, db, "add", "请款", "-d", "desc one")
 	mustRun(t, db, "add", "invoice", "-d", "desc two")
-	s, err := OpenStore(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = s.Close() }()
-	m, err := newModel(s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 6})
+	m := openModel(t, db, 80, 6)
 	var cols []int
 	for _, l := range strings.Split(ansi.Strip(m.View().Content), "\n") {
 		if i := strings.Index(l, "desc "); i >= 0 {

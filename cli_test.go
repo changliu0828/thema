@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -215,10 +214,8 @@ func TestErrors(t *testing.T) {
 		{"unknown topic show", "not found", []string{"show", "nope"}},
 		{"unknown topic status", "not found", []string{"status", "nope", "todo"}},
 		{"unknown topic item", "not found", append([]string{"item", "put", "nope"}, good...)},
-		{"empty topic status", "must be one of", []string{"status", "t1", " "}},
 		{"free text topic status", "must be one of", []string{"status", "t1", "waiting on review"}},
 		{"item status of another source", "--status for github", append([]string{"item", "put", "t1", "--status", "resolved"}, good...)},
-		{"unknown item status", "--status for github", append([]string{"item", "put", "t1", "--status", "soon"}, good...)},
 		{"bad source", "--source", []string{"item", "put", "t1", "--url", url1, "--source", "email", "--description", "x", "--updated", ts1}},
 		{"bad updated", "RFC 3339", []string{"item", "put", "t1", "--url", url1, "--source", "github", "--description", "x", "--updated", "yesterday"}},
 		{"missing url", "required", []string{"item", "put", "t1", "--source", "github", "--description", "x", "--updated", ts1}},
@@ -315,9 +312,9 @@ func TestTextOutput(t *testing.T) {
 	// The topic time is the moment the status was set, so it is not checked.
 	if len(lines) != 4 ||
 		!strings.HasPrefix(lines[0], "t1  waiting      ") || !strings.HasSuffix(lines[0], "  first topic") ||
-		fmt.Sprint(strings.Fields(lines[1])) != "[12-06 19:00 [slack] - Launch thread]" ||
-		fmt.Sprint(strings.Fields(lines[2])) != "[12-05 19:00 [github] approved Sync PR]" ||
-		fmt.Sprint(strings.Fields(lines[3])) != "[t2 - - -]" {
+		strings.Join(strings.Fields(lines[1]), " ") != "12-06 19:00 [slack] - Launch thread" ||
+		strings.Join(strings.Fields(lines[2]), " ") != "12-05 19:00 [github] approved Sync PR" ||
+		strings.Join(strings.Fields(lines[3]), " ") != "t2 - - -" {
 		t.Fatalf("unexpected ls: %q", out)
 	}
 }

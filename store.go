@@ -264,10 +264,6 @@ func (s *Store) ArchiveTopic(name string) error {
 
 // SetStatus replaces the topic's status and sets its last_updated_at.
 func (s *Store) SetStatus(topic, status string) (Update, error) {
-	status = strings.TrimSpace(status)
-	if status == "" {
-		return Update{}, errors.New("status is empty")
-	}
 	tid, err := topicID(s.db, topic)
 	if err != nil {
 		return Update{}, err

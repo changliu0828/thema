@@ -35,6 +35,7 @@ var itemStatuses = map[string][]string{
 const (
 	sourceWidth = 8  // "[github]"
 	statusWidth = 11 // "in-progress"
+	timeWidth   = 11 // "12-06 19:04"
 )
 
 func statusHelp() string {
@@ -66,7 +67,8 @@ with no command, thema opens the TUI
 every command accepts --json
 sources: ` + sourceList + `
 TS is RFC 3339, for example 2026-12-05T10:00:00Z
-` + "\n" + statusHelp()
+
+` + statusHelp()
 
 type handler func(s *Store, args []string, out io.Writer) error
 
@@ -343,14 +345,14 @@ func renderTopics(topics []TopicDetail, links bool) string {
 	}
 	var sb strings.Builder
 	for _, t := range topics {
-		fmt.Fprintf(&sb, "%-*s  %-*s  %-11s  %s\n", width, t.Name, statusWidth, cmp.Or(t.Status, "-"),
-			short(deref(t.LastUpdatedAt)), cmp.Or(t.Description, "-"))
+		fmt.Fprintf(&sb, "%-*s  %-*s  %-*s  %s\n", width, t.Name, statusWidth, cmp.Or(t.Status, "-"),
+			timeWidth, short(deref(t.LastUpdatedAt)), cmp.Or(t.Description, "-"))
 		for _, it := range t.Items {
 			line := itemSummary(it)
 			if links {
 				line = link(it.URL, line)
 			}
-			fmt.Fprintf(&sb, "  %-11s  %s\n", short(it.LastUpdatedAt), line)
+			fmt.Fprintf(&sb, "  %-*s  %s\n", timeWidth, short(it.LastUpdatedAt), line)
 		}
 	}
 	return sb.String()
