@@ -19,7 +19,35 @@ var sources = []string{"slack", "github", "notion", "jira", "code"}
 
 var sourceList = strings.Join(sources, ", ")
 
-const itemPutArgs = "item put <topic> --url U --source S --title T --activity TS [--why W] [--by agent|user]"
+// topicStatuses are the states of a topic.
+var topicStatuses = []string{"todo", "in-progress", "waiting", "done"}
+
+// itemStatuses are the states of an item, by source.
+var itemStatuses = map[string][]string{
+	"github": {"draft", "open", "approved", "merged", "closed"},
+	"jira":   {"todo", "in-progress", "done", "closed"},
+	"slack":  {"open", "resolved"},
+	"notion": {"todo", "in-progress", "done"},
+	"code":   {"open", "done"},
+}
+
+// Column widths in the text views. A test checks that every source and status fits.
+const (
+	sourceWidth = 8  // "[github]"
+	statusWidth = 11 // "in-progress"
+)
+
+func statusHelp() string {
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "topic status: %s\n", strings.Join(topicStatuses, ", "))
+	sb.WriteString("item status, by source:\n")
+	for _, src := range sources {
+		fmt.Fprintf(&sb, "  %-7s %s\n", src+":", strings.Join(itemStatuses[src], ", "))
+	}
+	return sb.String()
+}
+
+const itemPutArgs = "item put <topic> --url U --source S --description D --updated TS [--status X]"
 
 const deleteArgs = "delete (topic <name> | item <url>)"
 
@@ -29,23 +57,26 @@ commands:
   add <name> [-d description]
   ls
   show <topic>
-  status <topic> <text>
+  status <topic> <status>
   ` + itemPutArgs + `
-  drop <url>
   archive <topic>
   ` + deleteArgs + `
 
+with no command, thema opens the TUI
 every command accepts --json
 sources: ` + sourceList + `
 TS is RFC 3339, for example 2026-12-05T10:00:00Z
-`
+` + "\n" + statusHelp()
 
 type handler func(s *Store, args []string, out io.Writer) error
 
 func run(args []string, out, errw io.Writer, dbPath string) int {
 	if len(args) == 0 {
-		writeText(errw, usage)
-		return 2
+		if !isTerminal(out) {
+			writeText(errw, usage)
+			return 2
+		}
+		args = []string{"tui"}
 	}
 	var h handler
 	switch args[0] {
@@ -59,12 +90,12 @@ func run(args []string, out, errw io.Writer, dbPath string) int {
 		h = cmdStatus
 	case "item":
 		h = cmdItem
-	case "drop":
-		h = cmdDrop
 	case "archive":
 		h = cmdArchive
 	case "delete":
 		h = cmdDelete
+	case "tui":
+		h = cmdTUI
 	default:
 		writeText(errw, fmt.Sprintf("thema: unknown command %q\n\n%s", args[0], usage))
 		return 2
@@ -143,12 +174,8 @@ func cmdLs(s *Store, args []string, out io.Writer) error {
 	}
 	var details []TopicDetail
 	if !asJSON {
-		for _, t := range topics {
-			d, err := s.GetTopic(t.Name)
-			if err != nil {
-				return err
-			}
-			details = append(details, d)
+		if details, err = s.Details(topics); err != nil {
+			return err
 		}
 	}
 	return emit(out, asJSON, topics, func() string { return renderTopics(details, isTerminal(out)) })
@@ -169,9 +196,12 @@ func cmdShow(s *Store, args []string, out io.Writer) error {
 
 func cmdStatus(s *Store, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("status", flag.ContinueOnError)
-	pos, asJSON, err := parse(fs, args, 2, "status <topic> <text>")
+	pos, asJSON, err := parse(fs, args, 2, "status <topic> <status>")
 	if err != nil {
 		return err
+	}
+	if !slices.Contains(topicStatuses, pos[1]) {
+		return fmt.Errorf("status must be one of %s, got %q", strings.Join(topicStatuses, ", "), pos[1])
 	}
 	u, err := s.SetStatus(pos[0], pos[1])
 	if err != nil {
@@ -187,29 +217,28 @@ func cmdItem(s *Store, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("item put", flag.ContinueOnError)
 	url := fs.String("url", "", "item URL (required)")
 	source := fs.String("source", "", sourceList+" (required)")
-	title := fs.String("title", "", "item title (required)")
-	activity := fs.String("activity", "", "last activity time, RFC 3339 (required)")
-	why := fs.String("why", "", "why the item belongs to the topic")
-	by := fs.String("by", "user", "agent or user")
+	desc := fs.String("description", "", "item description (required)")
+	updated := fs.String("updated", "", "last update time, RFC 3339 (required)")
+	status := fs.String("status", "", "item status, see the list for the source. Empty keeps the old status")
 	pos, asJSON, err := parse(fs, args[1:], 1, itemPutArgs)
 	if err != nil {
 		return err
 	}
-	if *url == "" || *title == "" || *activity == "" {
-		return errors.New("--url, --title and --activity are required")
+	if *url == "" || *desc == "" || *updated == "" {
+		return errors.New("--url, --description and --updated are required")
 	}
 	if !slices.Contains(sources, *source) {
 		return fmt.Errorf("--source must be one of %s, got %q", sourceList, *source)
 	}
-	at, err := time.Parse(time.RFC3339, *activity)
-	if err != nil {
-		return fmt.Errorf("--activity must be RFC 3339: %w", err)
+	if *status != "" && !slices.Contains(itemStatuses[*source], *status) {
+		return fmt.Errorf("--status for %s must be one of %s, got %q", *source, strings.Join(itemStatuses[*source], ", "), *status)
 	}
-	if *by != "agent" && *by != "user" {
-		return fmt.Errorf("--by must be agent or user, got %q", *by)
+	at, err := time.Parse(time.RFC3339, *updated)
+	if err != nil {
+		return fmt.Errorf("--updated must be RFC 3339: %w", err)
 	}
 	action, err := s.PutItem(pos[0], Item{
-		Source: *source, URL: *url, Title: *title, LastActivityAt: stamp(at), AddedBy: *by, Why: *why,
+		Source: *source, URL: *url, Description: *desc, LastUpdatedAt: stamp(at), Status: *status,
 	})
 	if err != nil {
 		return err
@@ -220,22 +249,6 @@ func cmdItem(s *Store, args []string, out io.Writer) error {
 		Action string `json:"action"`
 	}{pos[0], *url, action}
 	return emit(out, asJSON, res, func() string { return fmt.Sprintf("%s %s\n", action, *url) })
-}
-
-func cmdDrop(s *Store, args []string, out io.Writer) error {
-	fs := flag.NewFlagSet("drop", flag.ContinueOnError)
-	pos, asJSON, err := parse(fs, args, 1, "drop <url>")
-	if err != nil {
-		return err
-	}
-	if err := s.DropItem(pos[0]); err != nil {
-		return err
-	}
-	res := struct {
-		URL    string `json:"url"`
-		Action string `json:"action"`
-	}{pos[0], "dropped"}
-	return emit(out, asJSON, res, func() string { return "dropped " + pos[0] + "\n" })
 }
 
 func cmdArchive(s *Store, args []string, out io.Writer) error {
@@ -313,8 +326,13 @@ func link(url, text string) string {
 	return "\x1b]8;;" + url + "\x1b\\" + text + "\x1b]8;;\x1b\\"
 }
 
+// itemSummary is the source, status and description of an item, with the first two padded to columns.
+func itemSummary(it Item) string {
+	return fmt.Sprintf("%-*s %-*s  %s", sourceWidth, "["+it.Source+"]", statusWidth, cmp.Or(it.Status, "-"), it.Description)
+}
+
 // renderTopics lists each topic with its items indented below it.
-// With links, item titles are clickable in terminals that support OSC 8.
+// With links, item lines are clickable in terminals that support OSC 8.
 func renderTopics(topics []TopicDetail, links bool) string {
 	if len(topics) == 0 {
 		return "no topics\n"
@@ -325,13 +343,14 @@ func renderTopics(topics []TopicDetail, links bool) string {
 	}
 	var sb strings.Builder
 	for _, t := range topics {
-		fmt.Fprintf(&sb, "%-*s  %-11s  %s\n", width, t.Name, short(deref(t.LastUpdatedAt)), cmp.Or(t.Description, "-"))
+		fmt.Fprintf(&sb, "%-*s  %-*s  %-11s  %s\n", width, t.Name, statusWidth, cmp.Or(t.Status, "-"),
+			short(deref(t.LastUpdatedAt)), cmp.Or(t.Description, "-"))
 		for _, it := range t.Items {
-			title := it.Title
+			line := itemSummary(it)
 			if links {
-				title = link(it.URL, title)
+				line = link(it.URL, line)
 			}
-			fmt.Fprintf(&sb, "  %-11s  [%s] %s\n", short(it.LastActivityAt), it.Source, title)
+			fmt.Fprintf(&sb, "  %-11s  %s\n", short(it.LastUpdatedAt), line)
 		}
 	}
 	return sb.String()
@@ -347,23 +366,9 @@ func renderTopic(d TopicDetail) string {
 	fmt.Fprintf(&sb, "status:  %s\n", cmp.Or(d.Status, "-"))
 	fmt.Fprintf(&sb, "items (%d):\n", len(d.Items))
 	for _, it := range d.Items {
-		mark := ""
-		if it.AddedBy == "agent" {
-			mark = " (added by agent)"
-		}
-		fmt.Fprintf(&sb, "  [%s] %s%s\n", it.Source, it.Title, mark)
+		fmt.Fprintf(&sb, "  [%s] %s\n", it.Source, it.Description)
 		fmt.Fprintf(&sb, "    %s\n", it.URL)
-		fmt.Fprintf(&sb, "    activity: %s", short(it.LastActivityAt))
-		if it.Why != "" {
-			fmt.Fprintf(&sb, "  why: %s", it.Why)
-		}
-		sb.WriteString("\n")
-	}
-	if len(d.DroppedURLs) > 0 {
-		fmt.Fprintf(&sb, "dropped (%d):\n", len(d.DroppedURLs))
-		for _, u := range d.DroppedURLs {
-			fmt.Fprintf(&sb, "  %s\n", u)
-		}
+		fmt.Fprintf(&sb, "    updated: %s  status: %s\n", short(it.LastUpdatedAt), cmp.Or(it.Status, "-"))
 	}
 	return sb.String()
 }

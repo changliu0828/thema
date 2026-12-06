@@ -29,11 +29,9 @@ CREATE TABLE IF NOT EXISTS items (
 	topic_id INTEGER NOT NULL REFERENCES topics(id),
 	source TEXT NOT NULL,
 	url TEXT NOT NULL UNIQUE,
-	title TEXT NOT NULL,
-	last_activity_at TEXT NOT NULL,
-	added_by TEXT NOT NULL,
-	why TEXT NOT NULL DEFAULT '',
-	dropped INTEGER NOT NULL DEFAULT 0
+	description TEXT NOT NULL,
+	last_updated_at TEXT NOT NULL,
+	status TEXT NOT NULL DEFAULT ''
 );
 `
 
@@ -46,18 +44,16 @@ type Topic struct {
 }
 
 type Item struct {
-	Source         string `json:"source"`
-	URL            string `json:"url"`
-	Title          string `json:"title"`
-	LastActivityAt string `json:"last_activity_at"`
-	AddedBy        string `json:"added_by"`
-	Why            string `json:"why"`
+	Source        string `json:"source"`
+	URL           string `json:"url"`
+	Description   string `json:"description"`
+	LastUpdatedAt string `json:"last_updated_at"`
+	Status        string `json:"status"`
 }
 
 type TopicDetail struct {
 	Topic
-	Items       []Item   `json:"items"`
-	DroppedURLs []string `json:"dropped_urls"`
+	Items []Item `json:"items"`
 }
 
 type Update struct {
@@ -135,7 +131,7 @@ func (s *Store) ListTopics() ([]Topic, error) {
 }
 
 func (s *Store) GetTopic(name string) (TopicDetail, error) {
-	d := TopicDetail{Items: []Item{}, DroppedURLs: []string{}}
+	d := TopicDetail{Items: []Item{}}
 	id, err := topicID(s.db, name)
 	if err != nil {
 		return d, err
@@ -146,29 +142,38 @@ func (s *Store) GetTopic(name string) (TopicDetail, error) {
 		return d, err
 	}
 	rows, err := s.db.Query(`
-		SELECT source, url, title, last_activity_at, added_by, why, dropped
-		FROM items WHERE topic_id = ? ORDER BY last_activity_at DESC, id`, id)
+		SELECT source, url, description, last_updated_at, status
+		FROM items WHERE topic_id = ? ORDER BY last_updated_at DESC, id`, id)
 	if err != nil {
 		return d, err
 	}
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var it Item
-		var dropped bool
-		if err := rows.Scan(&it.Source, &it.URL, &it.Title, &it.LastActivityAt, &it.AddedBy, &it.Why, &dropped); err != nil {
+		if err := rows.Scan(&it.Source, &it.URL, &it.Description, &it.LastUpdatedAt, &it.Status); err != nil {
 			return d, err
 		}
-		if dropped {
-			d.DroppedURLs = append(d.DroppedURLs, it.URL)
-		} else {
-			d.Items = append(d.Items, it)
-		}
+		d.Items = append(d.Items, it)
 	}
 	return d, rows.Err()
 }
 
-// PutItem inserts or updates an item by URL. It returns "added", "updated" or "skipped".
-// A dropped URL is skipped. A URL that belongs to another topic is an error.
+// Details loads the items of each topic. It keeps the order of topics.
+func (s *Store) Details(topics []Topic) ([]TopicDetail, error) {
+	details := make([]TopicDetail, 0, len(topics))
+	for _, t := range topics {
+		d, err := s.GetTopic(t.Name)
+		if err != nil {
+			return nil, err
+		}
+		details = append(details, d)
+	}
+	return details, nil
+}
+
+// PutItem inserts or updates an item by URL. It returns "added" or "updated".
+// A URL that belongs to another topic is an error.
+// On update, an empty Status keeps the old value.
 func (s *Store) PutItem(topic string, it Item) (string, error) {
 	tid, err := topicID(s.db, topic)
 	if err != nil {
@@ -181,30 +186,28 @@ func (s *Store) PutItem(topic string, it Item) (string, error) {
 	defer func() { _ = tx.Rollback() }()
 	var id int64
 	var owner string
-	var dropped bool
 	err = tx.QueryRow(`
-		SELECT i.id, t.name, i.dropped
+		SELECT i.id, t.name
 		FROM items i JOIN topics t ON t.id = i.topic_id
-		WHERE i.url = ?`, it.URL).Scan(&id, &owner, &dropped)
+		WHERE i.url = ?`, it.URL).Scan(&id, &owner)
 	var action string
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		_, err = tx.Exec(`
-			INSERT INTO items (topic_id, source, url, title, last_activity_at, added_by, why)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			tid, it.Source, it.URL, it.Title, it.LastActivityAt, it.AddedBy, it.Why)
+			INSERT INTO items (topic_id, source, url, description, last_updated_at, status)
+			VALUES (?, ?, ?, ?, ?, ?)`,
+			tid, it.Source, it.URL, it.Description, it.LastUpdatedAt, it.Status)
 		action = "added"
 	case err != nil:
 		return "", err
 	case owner != topic:
 		return "", fmt.Errorf("url already belongs to topic %q", owner)
-	case dropped:
-		return "skipped", nil
 	default:
 		_, err = tx.Exec(`
-			UPDATE items SET source = ?, title = ?, last_activity_at = ?, why = COALESCE(NULLIF(?, ''), why)
+			UPDATE items SET source = ?, description = ?, last_updated_at = ?,
+			       status = COALESCE(NULLIF(?, ''), status)
 			WHERE id = ?`,
-			it.Source, it.Title, it.LastActivityAt, it.Why, id)
+			it.Source, it.Description, it.LastUpdatedAt, it.Status, id)
 		action = "updated"
 	}
 	if err != nil {
@@ -213,9 +216,9 @@ func (s *Store) PutItem(topic string, it Item) (string, error) {
 	return action, tx.Commit()
 }
 
-// execOnItem runs a statement that takes an item URL and fails if no item matches.
-func (s *Store) execOnItem(query, url string) error {
-	res, err := s.db.Exec(query, url)
+// DeleteItem removes an item for good. PutItem can add the URL again.
+func (s *Store) DeleteItem(url string) error {
+	res, err := s.db.Exec(`DELETE FROM items WHERE url = ?`, url)
 	if err != nil {
 		return err
 	}
@@ -229,18 +232,7 @@ func (s *Store) execOnItem(query, url string) error {
 	return nil
 }
 
-// DropItem flags an item as dropped. A later PutItem with the same URL is skipped.
-// Dropping an item twice is not an error.
-func (s *Store) DropItem(url string) error {
-	return s.execOnItem(`UPDATE items SET dropped = 1 WHERE url = ?`, url)
-}
-
-// DeleteItem removes an item for good, dropped or not. PutItem can add the URL again.
-func (s *Store) DeleteItem(url string) error {
-	return s.execOnItem(`DELETE FROM items WHERE url = ?`, url)
-}
-
-// DeleteTopic removes a topic and all of its items, dropped ones included.
+// DeleteTopic removes a topic and all of its items.
 func (s *Store) DeleteTopic(name string) error {
 	tid, err := topicID(s.db, name)
 	if err != nil {
@@ -270,7 +262,7 @@ func (s *Store) ArchiveTopic(name string) error {
 	return err
 }
 
-// SetStatus replaces the topic's one-line status and sets its last_updated_at.
+// SetStatus replaces the topic's status and sets its last_updated_at.
 func (s *Store) SetStatus(topic, status string) (Update, error) {
 	status = strings.TrimSpace(status)
 	if status == "" {
