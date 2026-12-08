@@ -15,7 +15,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-const help = "up/down move   space fold   o open   x delete   d archive   q quit"
+const help = "space fold   o open   x delete   d archive   u unarchive   a archived   q quit"
 
 // headerLines is the title, the column names and a rule.
 const headerLines = 3
@@ -91,6 +91,7 @@ type model struct {
 	store         *Store
 	topics        []TopicDetail
 	expanded      map[string]bool
+	showArchived  bool
 	cursor        int // index into rows()
 	offset        int // first visible row
 	width, height int
@@ -106,7 +107,7 @@ func newModel(s *Store) (*model, error) {
 }
 
 func (m *model) reload() error {
-	topics, err := m.store.ListTopics()
+	topics, err := m.store.ListTopics(m.showArchived)
 	if err != nil {
 		return err
 	}
@@ -215,6 +216,41 @@ func (m *model) archive() {
 	}
 }
 
+// unarchive restores the selected topic, also from an item row.
+func (m *model) unarchive() {
+	r, ok := m.current()
+	if !ok || !m.topics[r.topic].Archived {
+		return
+	}
+	if err := m.store.UnarchiveTopic(m.topics[r.topic].Name); err != nil {
+		m.note = err.Error()
+		return
+	}
+	m.cursor = m.headerIndex(r.topic)
+	if err := m.reload(); err != nil {
+		m.note = err.Error()
+	}
+}
+
+// toggleArchived shows or hides archived topics. The cursor stays on its topic if that topic is still listed.
+func (m *model) toggleArchived() {
+	name := ""
+	if r, ok := m.current(); ok {
+		name = m.topics[r.topic].Name
+	}
+	m.showArchived = !m.showArchived
+	if err := m.reload(); err != nil {
+		m.showArchived = !m.showArchived
+		m.note = err.Error()
+		return
+	}
+	for i, t := range m.topics {
+		if t.Name == name {
+			m.cursor = m.headerIndex(i)
+		}
+	}
+}
+
 func (m *model) Init() tea.Cmd { return nil }
 
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -238,6 +274,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.deleteItem()
 		case "d":
 			m.archive()
+		case "u":
+			m.unarchive()
+		case "a":
+			m.toggleArchived()
 		}
 	}
 	m.settle()
@@ -294,12 +334,18 @@ func (m *model) line(r row, nameWidth int, selected bool) string {
 			marker = "▾ "
 		}
 		status := cmp.Or(t.Status, "-")
+		text, dot, desc := plain, statusStyle(t.Status), cmp.Or(t.Description, "-")
+		if t.Archived {
+			// An archived topic is all grey and says so.
+			text = func(s string) seg { return with(faintStyle, s) }
+			dot, desc = faintStyle, "[archived] "+desc
+		}
 		return m.fit([]seg{
-			plain(marker + pad(t.Name, nameWidth) + "  "),
-			with(statusStyle(t.Status), "● "),
-			plain(pad(status, statusWidth)),
+			text(marker + pad(t.Name, nameWidth) + "  "),
+			with(dot, "● "),
+			text(pad(status, statusWidth)),
 			with(faintStyle, "  "+pad(short(deref(t.LastUpdatedAt)), timeWidth)+"  "),
-			plain(cmp.Or(t.Description, "-")),
+			text(desc),
 		}, selected)
 	}
 	it := t.Items[r.item]

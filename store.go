@@ -41,6 +41,7 @@ type Topic struct {
 	CreatedAt     string  `json:"created_at"`
 	LastUpdatedAt *string `json:"last_updated_at"`
 	Status        string  `json:"status"`
+	Archived      bool    `json:"-"`
 }
 
 type Item struct {
@@ -93,7 +94,7 @@ func topicID(db *sql.DB, name string) (int64, error) {
 }
 
 const topicSelect = `
-	SELECT t.name, t.description, t.created_at, t.last_updated_at, t.status
+	SELECT t.name, t.description, t.created_at, t.last_updated_at, t.status, t.archived_at IS NOT NULL
 	FROM topics t`
 
 func (s *Store) AddTopic(name, description string) (Topic, error) {
@@ -113,8 +114,9 @@ func (s *Store) AddTopic(name, description string) (Topic, error) {
 	return t, nil
 }
 
-func (s *Store) ListTopics() ([]Topic, error) {
-	rows, err := s.db.Query(topicSelect + ` WHERE t.archived_at IS NULL ORDER BY t.name`)
+// ListTopics lists the topics by name. Archived topics are only included on request.
+func (s *Store) ListTopics(includeArchived bool) ([]Topic, error) {
+	rows, err := s.db.Query(topicSelect+` WHERE (? OR t.archived_at IS NULL) ORDER BY t.name`, includeArchived)
 	if err != nil {
 		return nil, err
 	}
@@ -122,7 +124,7 @@ func (s *Store) ListTopics() ([]Topic, error) {
 	topics := []Topic{}
 	for rows.Next() {
 		var t Topic
-		if err := rows.Scan(&t.Name, &t.Description, &t.CreatedAt, &t.LastUpdatedAt, &t.Status); err != nil {
+		if err := rows.Scan(&t.Name, &t.Description, &t.CreatedAt, &t.LastUpdatedAt, &t.Status, &t.Archived); err != nil {
 			return nil, err
 		}
 		topics = append(topics, t)
@@ -138,7 +140,7 @@ func (s *Store) GetTopic(name string) (TopicDetail, error) {
 	}
 	t := &d.Topic
 	if err := s.db.QueryRow(topicSelect+` WHERE t.id = ?`, id).Scan(
-		&t.Name, &t.Description, &t.CreatedAt, &t.LastUpdatedAt, &t.Status); err != nil {
+		&t.Name, &t.Description, &t.CreatedAt, &t.LastUpdatedAt, &t.Status, &t.Archived); err != nil {
 		return d, err
 	}
 	rows, err := s.db.Query(`
@@ -252,7 +254,7 @@ func (s *Store) DeleteTopic(name string) error {
 	return tx.Commit()
 }
 
-// ArchiveTopic hides a topic from ListTopics. Archiving twice keeps the first time.
+// ArchiveTopic hides a topic from ListTopics, unless includeArchived is set. Archiving twice keeps the first time.
 func (s *Store) ArchiveTopic(name string) error {
 	tid, err := topicID(s.db, name)
 	if err != nil {

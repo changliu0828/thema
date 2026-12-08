@@ -191,6 +191,55 @@ func TestTUIArchiveTopic(t *testing.T) {
 	}
 }
 
+func TestTUIShowArchivedAndUnarchive(t *testing.T) {
+	m, db := tuiModel(t)
+	press(m, "d") // archive a. The cursor lands on b.
+	if len(m.rows()) != 1 {
+		t.Fatalf("archived topic a should be hidden: %d rows", len(m.rows()))
+	}
+
+	press(m, "a")
+	if len(m.rows()) != 2 {
+		t.Fatalf("a should show the archived topic: %d rows", len(m.rows()))
+	}
+	if r, _ := m.current(); m.topics[r.topic].Name != "b" {
+		t.Fatalf("the cursor should stay on topic b: %+v", r)
+	}
+	var archivedLine string
+	for _, l := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+		if strings.Contains(l, "topic a") {
+			archivedLine = l
+		}
+	}
+	if !strings.Contains(archivedLine, "[archived]") {
+		t.Fatalf("the archived topic should be marked: %q", archivedLine)
+	}
+
+	press(m, "u") // topic b is not archived: nothing happens
+	if m.note != "" || len(m.rows()) != 2 {
+		t.Fatalf("u on an active topic changed something: note=%q rows=%d", m.note, len(m.rows()))
+	}
+	press(m, "k", "space", "j", "u") // from an item row, u unarchives the whole topic
+	if out := mustRun(t, db, "ls"); !strings.HasPrefix(out, "a  ") {
+		t.Fatalf("topic a should be listed again: %q", out)
+	}
+	if r, _ := m.current(); m.topics[r.topic].Name != "a" || m.topics[r.topic].Archived {
+		t.Fatalf("topic a should be active and under the cursor: %+v", r)
+	}
+
+	press(m, "d") // archiving while archived topics are shown keeps the topic on screen
+	if len(m.rows()) < 2 || !m.topics[0].Archived {
+		t.Fatalf("topic a should stay visible and be archived: %+v", m.topics)
+	}
+	press(m, "a") // hiding again, with the cursor on an archived topic
+	if len(m.topics) != 1 || m.topics[0].Name != "b" {
+		t.Fatalf("only topic b should be left: %+v", m.topics)
+	}
+	if _, ok := m.current(); !ok {
+		t.Fatal("the cursor should land on a real row")
+	}
+}
+
 func TestTUIQuit(t *testing.T) {
 	for _, k := range []string{"q", "ctrl+c"} {
 		m, _ := tuiModel(t)

@@ -203,7 +203,7 @@ func cmdLs(s *Store, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	topics, err := s.ListTopics()
+	topics, err := s.ListTopics(false)
 	if err != nil {
 		return err
 	}

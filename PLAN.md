@@ -59,7 +59,7 @@ Every command supports `--json`.
 - **Overview:** One row per topic. Shows the name, the status, the last status time and the description, like `thema ls`. A header names the columns. It opens with every topic folded.
 - **Expanded:** Shows the item list (newest update first). Each item shows its status, time, source and description.
 - **Colors:** A dot in front of each status follows the status. Green: approved, merged, done, resolved. Yellow: open, in-progress. Magenta: waiting. Blue: todo, draft. Red: closed. Grey: no status. It uses the 16 colors of the terminal theme. The selected row is shown in reverse video, without colors.
-- **Keys:** up/down or `j`/`k` move. Space or enter folds and unfolds. `x` deletes the selected item. `d` archives the selected topic, also from an item row. `o` opens the selected item in the browser, for http and https links only. `q` quits.
+- **Keys:** up/down or `j`/`k` move. Space or enter folds and unfolds. `x` deletes the selected item. `d` archives the selected topic, also from an item row. `u` unarchives it. `a` shows or hides archived topics. They are grey and marked `[archived]`. `o` opens the selected item in the browser, for http and https links only. `q` quits.
 - **Open it:** run `thema` with no command in a terminal. Without a terminal it prints the usage text.
 - **Not built:** reload while open. Start it again to see new data.
 
