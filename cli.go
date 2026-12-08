@@ -36,22 +36,25 @@ const (
 	sourceWidth = 8  // "[github]"
 	statusWidth = 11 // "in-progress"
 	timeWidth   = 11 // "12-06 19:04"
+	dueWidth    = 10 // "2026-12-20"
 )
 
-const itemPutArgs = "item put <topic> --url U --source S --description D --updated TS [--status X]"
+const itemPutArgs = "item put <topic> --url U --source S --description D --updated TS [--status X] [--due DATE]"
 
-const editArgs = "edit <topic> [-n name] [-d description]"
+const addArgs = "add <name> [-d description] [--due DATE]"
+
+const editArgs = "edit <topic> [-n name] [-d description] [--due DATE]"
 
 const deleteArgs = "delete (topic <name> | item <url>)"
 
 // commands is the list in the help text. A test checks that run knows each one.
 var commands = []struct{ usage, summary string }{
-	{"add <name> [-d description]", "create a topic"},
+	{addArgs, "create a topic"},
 	{"ls", "list the topics with their items"},
 	{"show <topic>", "show one topic in full"},
 	{"status <topic> <status>", "set the status of a topic"},
 	{"item put <topic> [flags]", "add an item, or update the one with the same URL"},
-	{editArgs, "change the name or the description of a topic"},
+	{editArgs, "change the name, the description or the due date of a topic"},
 	{"archive <topic>", "hide a topic from ls"},
 	{"unarchive <topic>", "show an archived topic again"},
 	{"delete topic <name>", "delete a topic and its items"},
@@ -83,6 +86,10 @@ func helpText() string {
 	sb.WriteString("  --description D  one line about the item\n")
 	sb.WriteString("  --updated TS     last update time, RFC 3339, like 2026-12-05T10:00:00Z\n")
 	sb.WriteString("  --status X       optional. If left out, the old status stays\n")
+
+	sb.WriteString("\ndue date (add, edit, item put):\n")
+	sb.WriteString("  --due DATE       YYYY-MM-DD, like 2026-12-20. If left out on edit or item put, the old date stays.\n")
+	sb.WriteString("                   An empty value clears it\n")
 
 	sb.WriteString("\nstatuses:\n")
 	label := len("topic")
@@ -186,11 +193,16 @@ func emit(out io.Writer, asJSON bool, v any, text func() string) error {
 func cmdAdd(s *Store, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("add", flag.ContinueOnError)
 	desc := fs.String("d", "", "description")
-	pos, asJSON, err := parse(fs, args, 1, "add <name> [-d description]")
+	due := fs.String("due", "", "due date, YYYY-MM-DD. Optional")
+	pos, asJSON, err := parse(fs, args, 1, addArgs)
 	if err != nil {
 		return err
 	}
-	t, err := s.AddTopic(pos[0], *desc)
+	dueDate, err := parseDue(due)
+	if err != nil {
+		return err
+	}
+	t, err := s.AddTopic(pos[0], *desc, dueDate)
 	if err != nil {
 		return err
 	}
@@ -255,6 +267,7 @@ func cmdItem(s *Store, args []string, out io.Writer) error {
 	desc := fs.String("description", "", "item description (required)")
 	updated := fs.String("updated", "", "last update time, RFC 3339 (required)")
 	status := fs.String("status", "", "item status, see the list for the source. Empty keeps the old status")
+	due := fs.String("due", "", "due date, YYYY-MM-DD. Left out keeps the old date. Empty clears it")
 	pos, asJSON, err := parse(fs, args[1:], 1, itemPutArgs)
 	if err != nil {
 		return err
@@ -272,8 +285,17 @@ func cmdItem(s *Store, args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("--updated must be RFC 3339: %w", err)
 	}
+	var dueDate *string
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "due" {
+			dueDate = due
+		}
+	})
+	if dueDate, err = parseDue(dueDate); err != nil {
+		return err
+	}
 	action, err := s.PutItem(pos[0], Item{
-		Source: *source, URL: *url, Description: *desc, LastUpdatedAt: stamp(at), Status: *status,
+		Source: *source, URL: *url, Description: *desc, LastUpdatedAt: stamp(at), Status: *status, Due: dueDate,
 	})
 	if err != nil {
 		return err
@@ -290,23 +312,29 @@ func cmdEdit(s *Store, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("edit", flag.ContinueOnError)
 	name := fs.String("n", "", "new name")
 	desc := fs.String("d", "", "new description. An empty value clears it")
+	due := fs.String("due", "", "new due date, YYYY-MM-DD. An empty value clears it")
 	pos, asJSON, err := parse(fs, args, 1, editArgs)
 	if err != nil {
 		return err
 	}
-	var newName, newDesc *string
+	var newName, newDesc, newDue *string
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "n":
 			newName = name
 		case "d":
 			newDesc = desc
+		case "due":
+			newDue = due
 		}
 	})
-	if newName == nil && newDesc == nil {
+	if newName == nil && newDesc == nil && newDue == nil {
 		return errors.New("usage: thema " + editArgs)
 	}
-	if err := s.EditTopic(pos[0], newName, newDesc); err != nil {
+	if newDue, err = parseDue(newDue); err != nil {
+		return err
+	}
+	if err := s.EditTopic(pos[0], newName, newDesc, newDue); err != nil {
 		return err
 	}
 	final := pos[0]
@@ -373,6 +401,19 @@ func deref(p *string) string {
 	return *p
 }
 
+// parseDue checks a due date. Nil (flag not given) and empty (clear) are both valid.
+func parseDue(p *string) (*string, error) {
+	if p != nil && *p != "" {
+		if _, err := time.Parse(time.DateOnly, *p); err != nil {
+			return nil, fmt.Errorf("--due must be YYYY-MM-DD: %w", err)
+		}
+	}
+	return p, nil
+}
+
+// dueText is a due date for the text views. No due date gives "-".
+func dueText(p *string) string { return cmp.Or(deref(p), "-") }
+
 // short formats an RFC 3339 timestamp as local "MM-DD HH:MM". Empty gives "-".
 func short(ts string) string {
 	t, err := time.Parse(time.RFC3339, ts)
@@ -416,14 +457,14 @@ func renderTopics(topics []TopicDetail, links bool) string {
 	}
 	var sb strings.Builder
 	for _, t := range topics {
-		fmt.Fprintf(&sb, "%-*s  %-*s  %-*s  %s\n", width, t.Name, statusWidth, cmp.Or(t.Status, "-"),
-			timeWidth, short(deref(t.LastUpdatedAt)), cmp.Or(t.Description, "-"))
+		fmt.Fprintf(&sb, "%-*s  %-*s  %-*s  %-*s  %s\n", width, t.Name, statusWidth, cmp.Or(t.Status, "-"),
+			timeWidth, short(deref(t.LastUpdatedAt)), dueWidth, dueText(t.Due), cmp.Or(t.Description, "-"))
 		for _, it := range t.Items {
 			line := itemSummary(it)
 			if links {
 				line = link(it.URL, line)
 			}
-			fmt.Fprintf(&sb, "  %-*s  %s\n", timeWidth, short(it.LastUpdatedAt), line)
+			fmt.Fprintf(&sb, "  %-*s  %-*s  %s\n", timeWidth, short(it.LastUpdatedAt), dueWidth, dueText(it.Due), line)
 		}
 	}
 	return sb.String()
@@ -437,11 +478,12 @@ func renderTopic(d TopicDetail) string {
 	}
 	fmt.Fprintf(&sb, "updated: %s\n", short(deref(d.LastUpdatedAt)))
 	fmt.Fprintf(&sb, "status:  %s\n", cmp.Or(d.Status, "-"))
+	fmt.Fprintf(&sb, "due:     %s\n", dueText(d.Due))
 	fmt.Fprintf(&sb, "items (%d):\n", len(d.Items))
 	for _, it := range d.Items {
 		fmt.Fprintf(&sb, "  [%s] %s\n", it.Source, it.Description)
 		fmt.Fprintf(&sb, "    %s\n", it.URL)
-		fmt.Fprintf(&sb, "    updated: %s  status: %s\n", short(it.LastUpdatedAt), cmp.Or(it.Status, "-"))
+		fmt.Fprintf(&sb, "    updated: %s  status: %s  due: %s\n", short(it.LastUpdatedAt), cmp.Or(it.Status, "-"), dueText(it.Due))
 	}
 	return sb.String()
 }

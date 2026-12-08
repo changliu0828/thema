@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS topics (
 	created_at TEXT NOT NULL,
 	archived_at TEXT,
 	last_updated_at TEXT,
-	status TEXT NOT NULL DEFAULT ''
+	status TEXT NOT NULL DEFAULT '',
+	due TEXT
 );
 CREATE TABLE IF NOT EXISTS items (
 	id INTEGER PRIMARY KEY,
@@ -31,25 +32,61 @@ CREATE TABLE IF NOT EXISTS items (
 	url TEXT NOT NULL UNIQUE,
 	description TEXT NOT NULL,
 	last_updated_at TEXT NOT NULL,
-	status TEXT NOT NULL DEFAULT ''
+	status TEXT NOT NULL DEFAULT '',
+	due TEXT
 );
 `
 
+// addedColumns were added after the first release. CREATE TABLE IF NOT EXISTS leaves an old table as it is,
+// so migrate adds each column to a database that lacks it.
+var addedColumns = []struct{ table, column, def string }{
+	{"topics", "due", "TEXT"},
+	{"items", "due", "TEXT"},
+}
+
+func migrate(db *sql.DB) error {
+	for _, c := range addedColumns {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			continue
+		}
+		if _, err := db.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, c.table, c.column, c.def)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// dueValue turns a due date argument into the value to store. Nil and empty both mean no due date.
+func dueValue(due *string) any {
+	if due == nil || *due == "" {
+		return nil
+	}
+	return *due
+}
+
 type Topic struct {
+	ID            int64   `json:"id"`
 	Name          string  `json:"name"`
 	Description   string  `json:"description"`
 	CreatedAt     string  `json:"created_at"`
 	LastUpdatedAt *string `json:"last_updated_at"`
 	Status        string  `json:"status"`
+	Due           *string `json:"due"`
 	Archived      bool    `json:"-"`
 }
 
 type Item struct {
-	Source        string `json:"source"`
-	URL           string `json:"url"`
-	Description   string `json:"description"`
-	LastUpdatedAt string `json:"last_updated_at"`
-	Status        string `json:"status"`
+	ID            int64   `json:"id"`
+	Source        string  `json:"source"`
+	URL           string  `json:"url"`
+	Description   string  `json:"description"`
+	LastUpdatedAt string  `json:"last_updated_at"`
+	Status        string  `json:"status"`
+	Due           *string `json:"due"`
 }
 
 type TopicDetail struct {
@@ -79,6 +116,10 @@ func OpenStore(path string) (*Store, error) {
 		_ = db.Close()
 		return nil, err
 	}
+	if err := migrate(db); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return &Store{db: db}, nil
 }
 
@@ -94,21 +135,28 @@ func topicID(db *sql.DB, name string) (int64, error) {
 }
 
 const topicSelect = `
-	SELECT t.name, t.description, t.created_at, t.last_updated_at, t.status, t.archived_at IS NOT NULL
+	SELECT t.id, t.name, t.description, t.created_at, t.last_updated_at, t.status, t.due, t.archived_at IS NOT NULL
 	FROM topics t`
 
-func (s *Store) AddTopic(name, description string) (Topic, error) {
+// AddTopic creates a topic. A nil or empty due means no due date.
+func (s *Store) AddTopic(name, description string, due *string) (Topic, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return Topic{}, errors.New("topic name is empty")
 	}
 	t := Topic{Name: name, Description: description, CreatedAt: stamp(time.Now())}
-	_, err := s.db.Exec(`INSERT INTO topics (name, description, created_at) VALUES (?, ?, ?)`,
-		t.Name, t.Description, t.CreatedAt)
+	if due != nil && *due != "" {
+		t.Due = due
+	}
+	res, err := s.db.Exec(`INSERT INTO topics (name, description, created_at, due) VALUES (?, ?, ?, ?)`,
+		t.Name, t.Description, t.CreatedAt, dueValue(t.Due))
 	if err != nil {
 		if _, idErr := topicID(s.db, name); idErr == nil {
 			return Topic{}, fmt.Errorf("topic %q already exists", name)
 		}
+		return Topic{}, err
+	}
+	if t.ID, err = res.LastInsertId(); err != nil {
 		return Topic{}, err
 	}
 	return t, nil
@@ -124,7 +172,7 @@ func (s *Store) ListTopics(includeArchived bool) ([]Topic, error) {
 	topics := []Topic{}
 	for rows.Next() {
 		var t Topic
-		if err := rows.Scan(&t.Name, &t.Description, &t.CreatedAt, &t.LastUpdatedAt, &t.Status, &t.Archived); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.CreatedAt, &t.LastUpdatedAt, &t.Status, &t.Due, &t.Archived); err != nil {
 			return nil, err
 		}
 		topics = append(topics, t)
@@ -140,11 +188,11 @@ func (s *Store) GetTopic(name string) (TopicDetail, error) {
 	}
 	t := &d.Topic
 	if err := s.db.QueryRow(topicSelect+` WHERE t.id = ?`, id).Scan(
-		&t.Name, &t.Description, &t.CreatedAt, &t.LastUpdatedAt, &t.Status, &t.Archived); err != nil {
+		&t.ID, &t.Name, &t.Description, &t.CreatedAt, &t.LastUpdatedAt, &t.Status, &t.Due, &t.Archived); err != nil {
 		return d, err
 	}
 	rows, err := s.db.Query(`
-		SELECT source, url, description, last_updated_at, status
+		SELECT id, source, url, description, last_updated_at, status, due
 		FROM items WHERE topic_id = ? ORDER BY last_updated_at DESC, id`, id)
 	if err != nil {
 		return d, err
@@ -152,7 +200,7 @@ func (s *Store) GetTopic(name string) (TopicDetail, error) {
 	defer func() { _ = rows.Close() }()
 	for rows.Next() {
 		var it Item
-		if err := rows.Scan(&it.Source, &it.URL, &it.Description, &it.LastUpdatedAt, &it.Status); err != nil {
+		if err := rows.Scan(&it.ID, &it.Source, &it.URL, &it.Description, &it.LastUpdatedAt, &it.Status, &it.Due); err != nil {
 			return d, err
 		}
 		d.Items = append(d.Items, it)
@@ -175,7 +223,7 @@ func (s *Store) Details(topics []Topic) ([]TopicDetail, error) {
 
 // PutItem inserts or updates an item by URL. It returns "added" or "updated".
 // A URL that belongs to another topic is an error.
-// On update, an empty Status keeps the old value.
+// On update, an empty Status keeps the old value. A nil Due keeps the old date. An empty Due clears it.
 func (s *Store) PutItem(topic string, it Item) (string, error) {
 	tid, err := topicID(s.db, topic)
 	if err != nil {
@@ -196,9 +244,9 @@ func (s *Store) PutItem(topic string, it Item) (string, error) {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		_, err = tx.Exec(`
-			INSERT INTO items (topic_id, source, url, description, last_updated_at, status)
-			VALUES (?, ?, ?, ?, ?, ?)`,
-			tid, it.Source, it.URL, it.Description, it.LastUpdatedAt, it.Status)
+			INSERT INTO items (topic_id, source, url, description, last_updated_at, status, due)
+			VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			tid, it.Source, it.URL, it.Description, it.LastUpdatedAt, it.Status, dueValue(it.Due))
 		action = "added"
 	case err != nil:
 		return "", err
@@ -207,9 +255,10 @@ func (s *Store) PutItem(topic string, it Item) (string, error) {
 	default:
 		_, err = tx.Exec(`
 			UPDATE items SET source = ?, description = ?, last_updated_at = ?,
-			       status = COALESCE(NULLIF(?, ''), status)
+			       status = COALESCE(NULLIF(?, ''), status),
+			       due = CASE WHEN ? THEN ? ELSE due END
 			WHERE id = ?`,
-			it.Source, it.Description, it.LastUpdatedAt, it.Status, id)
+			it.Source, it.Description, it.LastUpdatedAt, it.Status, it.Due != nil, dueValue(it.Due), id)
 		action = "updated"
 	}
 	if err != nil {
@@ -275,8 +324,9 @@ func (s *Store) UnarchiveTopic(name string) error {
 	return err
 }
 
-// EditTopic changes the name or the description of a topic. A nil argument keeps the old value.
-func (s *Store) EditTopic(topic string, name, description *string) error {
+// EditTopic changes the name, the description or the due date of a topic. A nil argument keeps the old value.
+// An empty due clears the due date.
+func (s *Store) EditTopic(topic string, name, description, due *string) error {
 	tid, err := topicID(s.db, topic)
 	if err != nil {
 		return err
@@ -288,14 +338,34 @@ func (s *Store) EditTopic(topic string, name, description *string) error {
 		}
 		name = &trimmed
 	}
-	_, err = s.db.Exec(`UPDATE topics SET name = COALESCE(?, name), description = COALESCE(?, description) WHERE id = ?`,
-		name, description, tid)
+	_, err = s.db.Exec(`
+		UPDATE topics SET name = COALESCE(?, name), description = COALESCE(?, description),
+		       due = CASE WHEN ? THEN ? ELSE due END
+		WHERE id = ?`,
+		name, description, due != nil, dueValue(due), tid)
 	if err != nil && name != nil {
 		if id, idErr := topicID(s.db, *name); idErr == nil && id != tid {
 			return fmt.Errorf("topic %q already exists", *name)
 		}
 	}
 	return err
+}
+
+// SetItemStatus replaces the status of an item. It leaves last_updated_at alone,
+// because that time comes from the source of the item.
+func (s *Store) SetItemStatus(url, status string) error {
+	res, err := s.db.Exec(`UPDATE items SET status = ? WHERE url = ?`, status, url)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("item %q not found", url)
+	}
+	return nil
 }
 
 // SetStatus replaces the topic's status and sets its last_updated_at.

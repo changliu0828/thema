@@ -1,10 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
@@ -16,6 +18,8 @@ func key(s string) tea.KeyPressMsg {
 		return tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
 	case "enter":
 		return tea.KeyPressMsg{Code: tea.KeyEnter}
+	case "esc":
+		return tea.KeyPressMsg{Code: tea.KeyEscape}
 	case "up":
 		return tea.KeyPressMsg{Code: tea.KeyUp}
 	case "down":
@@ -48,7 +52,8 @@ func openModel(t *testing.T, db string, w, h int) *model {
 	return m
 }
 
-// tuiModel opens a model on a fresh database. Topic a is waiting and has two items. Topic b is empty.
+// tuiModel opens a model on a fresh database. Topic a is waiting and has two items. Topic b is done and empty.
+// The TUI sorts by status, so a is listed before b. Of the items, the slack thread has no status and comes before the approved PR.
 func tuiModel(t *testing.T) (*model, string) {
 	t.Helper()
 	db := newDB(t)
@@ -58,7 +63,8 @@ func tuiModel(t *testing.T) (*model, string) {
 		"--status", "approved")
 	mustRun(t, db, "item", "put", "a", "--url", url2, "--source", "slack", "--description", "Thread two", "--updated", ts1)
 	mustRun(t, db, "status", "a", "waiting")
-	return openModel(t, db, 80, 12), db
+	mustRun(t, db, "status", "b", "done")
+	return openModel(t, db, 120, 12), db
 }
 
 func kinds(m *model) []rowKind {
@@ -130,6 +136,170 @@ func TestTUIShowsStatuses(t *testing.T) {
 	}
 }
 
+func TestTUIShowsDue(t *testing.T) {
+	m, db := tuiModel(t)
+	mustRun(t, db, "edit", "a", "--due", "2026-12-20")
+	mustRun(t, db, "item", "put", "a", "--url", url1, "--source", "github", "--description", "PR one", "--updated", "2026-12-06T10:00:00Z",
+		"--due", "2026-12-18")
+	press(m, "r", "space")
+	var topicA, topicB, prLine, threadLine string
+	for _, l := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+		switch {
+		case strings.Contains(l, "topic a"):
+			topicA = l
+		case strings.Contains(l, "topic b"):
+			topicB = l
+		case strings.Contains(l, "PR one"):
+			prLine = l
+		case strings.Contains(l, "Thread two"):
+			threadLine = l
+		}
+	}
+	if !strings.Contains(topicA, "  2026-12-20  ") || !strings.Contains(prLine, "  2026-12-18  ") {
+		t.Fatalf("the due dates are missing:\n%q\n%q", topicA, prLine)
+	}
+	head := ""
+	for _, l := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+		if strings.Contains(l, nameHeading) {
+			head = l
+		}
+	}
+	dueCell := func(line string) string {
+		at := ansi.StringWidth(head[:strings.Index(head, "DUE")])
+		return strings.TrimSpace(ansi.Cut(line, at, at+dueWidth))
+	}
+	if dueCell(topicB) != "-" || dueCell(threadLine) != "-" || dueCell(topicA) != "2026-12-20" || dueCell(prLine) != "2026-12-18" {
+		t.Fatalf("the due column is wrong:\n%q\n%q\n%q\n%q", topicA, topicB, prLine, threadLine)
+	}
+	if head := ansi.Strip(m.View().Content); !strings.Contains(head, "CREATED"+strings.Repeat(" ", dateTimeWidth-len("CREATED")+2)+"DUE") {
+		t.Fatalf("the DUE column name is missing:\n%s", head)
+	}
+}
+
+func TestTUIShowsID(t *testing.T) {
+	db := newDB(t)
+	mustRun(t, db, "add", "x", "-d", "topic x")
+	mustRun(t, db, "add", "y", "-d", "topic y")
+	for _, u := range []string{url1, url2, "https://example.com/three"} {
+		mustRun(t, db, "item", "put", "y", "--url", u, "--source", "code", "--description", "item "+u, "--updated", ts1)
+	}
+	// Item ids are now 1, 2, 3 and topic ids are 1, 2. Delete the first item so that no item id equals the topic id of its own topic.
+	mustRun(t, db, "delete", "item", url1)
+	byURL := map[string]int64{}
+	for _, it := range show(t, db, "y").Items {
+		byURL[it.URL] = it.ID
+	}
+	if byURL[url2] != 2 || byURL["https://example.com/three"] != 3 {
+		t.Fatalf("unexpected item ids: %v", byURL)
+	}
+
+	m := openModel(t, db, 140, 12)
+	press(m, "j", "space")
+	view := ansi.Strip(m.View().Content)
+	lines := strings.Split(view, "\n")
+	// The ID comes right after the first column, before the status dot.
+	idCell := func(id int64) string { return fmt.Sprintf("  %-*d  ● ", idWidth, id) }
+	for _, c := range []struct {
+		desc string
+		id   int64
+	}{{"topic x", 1}, {"topic y", 2}, {"item " + url2, 2}, {"item https://example.com/three", 3}} {
+		line := ""
+		for _, l := range lines {
+			if strings.Contains(l, c.desc) {
+				line = l
+			}
+		}
+		if line == "" || !strings.Contains(line, idCell(c.id)) {
+			t.Fatalf("the row of %q should have ID %d before the status:\n%s", c.desc, c.id, view)
+		}
+	}
+	if !strings.Contains(view, nameHeading+"  ID    STATUS") {
+		t.Fatalf("the ID column name should follow %q:\n%s", nameHeading, view)
+	}
+}
+
+func TestTUIItemsLineUpWithTheHeader(t *testing.T) {
+	// A short topic name and a long one. One header line serves topic rows and item rows.
+	for _, name := range []string{"a", "a-much-longer-topic-name"} {
+		db := newDB(t)
+		mustRun(t, db, "add", name, "-d", "TOPICDESC", "--due", "2026-12-20")
+		mustRun(t, db, "item", "put", name, "--url", url1, "--source", "github", "--description", "ITEMDESC", "--updated", ts1,
+			"--status", "approved", "--due", "2026-12-18")
+		m := openModel(t, db, 120, 8)
+		press(m, "space")
+		var head, topic, item string
+		for _, l := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+			switch {
+			case strings.Contains(l, nameHeading):
+				head = l
+			case strings.Contains(l, "TOPICDESC"):
+				topic = l
+			case strings.Contains(l, "ITEMDESC"):
+				item = l
+			}
+		}
+		at := func(line, needle string) int {
+			t.Helper()
+			i := strings.Index(line, needle)
+			if i < 0 {
+				t.Fatalf("%q: no %q in %q", name, needle, line)
+			}
+			return ansi.StringWidth(line[:i])
+		}
+		id := fmt.Sprintf("%-*d  ", idWidth, 1) // the topic and its item both have id 1
+		for _, c := range []struct{ column, head, topic, item string }{
+			{"status", "STATUS", "●", "●"},
+			{"due", "DUE", "2026-12-20", "2026-12-18"},
+			{"id", "ID  ", id + "●", id + "●"},
+			{"description", "DESCRIPTION", "TOPICDESC", "ITEMDESC"},
+		} {
+			h := at(head, c.head)
+			if at(topic, c.topic) != h || at(item, c.item) != h {
+				t.Fatalf("%q: column %s is not under its header:\n%s\n%s\n%s", name, c.column, head, topic, item)
+			}
+		}
+		if !strings.Contains(item, "[github]") || at(item, "[github]") <= at(topic, name) {
+			t.Fatalf("%q: the source should show in the first column, indented below the topic name:\n%s\n%s", name, topic, item)
+		}
+	}
+}
+
+func TestTUIShowsCreated(t *testing.T) {
+	old := time.Local
+	time.Local = time.FixedZone("JST", 9*3600)
+	t.Cleanup(func() { time.Local = old })
+	m, _ := tuiModel(t)
+	if _, err := m.store.db.Exec(`UPDATE topics SET created_at = '2026-12-05T10:00:00Z' WHERE name = 'a'`); err != nil {
+		t.Fatal(err)
+	}
+	press(m, "r", "space")
+	var head, topicA, prLine string
+	for _, l := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+		switch {
+		case strings.Contains(l, nameHeading):
+			head = l
+		case strings.Contains(l, "topic a"):
+			topicA = l
+		case strings.Contains(l, "PR one"):
+			prLine = l
+		}
+	}
+	at := ansi.StringWidth(head[:strings.Index(head, "CREATED")])
+	cell := func(line string) string { return strings.TrimSpace(ansi.Cut(line, at, at+dateTimeWidth)) }
+	if cell(topicA) != "2026-12-05 19:00" {
+		t.Fatalf("topic a should show when it was created, under CREATED: %q\n%s", cell(topicA), topicA)
+	}
+	// UPDATED has the year too. PR one was updated at 2026-12-06T10:00:00Z.
+	up := ansi.StringWidth(head[:strings.Index(head, "UPDATED")])
+	if got := strings.TrimSpace(ansi.Cut(prLine, up, up+dateTimeWidth)); got != "2026-12-06 19:00" {
+		t.Fatalf("an item should show its update time under UPDATED: %q\n%s", got, prLine)
+	}
+	// An item has no created time.
+	if cell(prLine) != "-" {
+		t.Fatalf("an item should show a dash under CREATED: %q\n%s", cell(prLine), prLine)
+	}
+}
+
 func TestTUIOpenOnlyWebLinks(t *testing.T) {
 	m, db := tuiModel(t)
 	mustRun(t, db, "item", "put", "a", "--url", "file:///etc/passwd", "--source", "code", "--description", "bad", "--updated", "2026-12-07T10:00:00Z")
@@ -142,12 +312,12 @@ func TestTUIOpenOnlyWebLinks(t *testing.T) {
 	t.Cleanup(func() { launch = old })
 
 	press(m, "o")          // on a topic: nothing happens
-	press(m, "space", "j") // the newest item is the file URL. The PR is the next one.
+	press(m, "space", "j") // the file URL is first: no status, newest. Then the slack thread, then the approved PR.
 	press(m, "o")
 	if len(opened) != 0 || !strings.Contains(m.note, "only http and https") {
 		t.Fatalf("a non-web link was opened: opened=%v note=%q", opened, m.note)
 	}
-	press(m, "j", "o")
+	press(m, "j", "j", "o")
 	if len(opened) != 1 || opened[0] != url1 {
 		t.Fatalf("expected %s to open, got %v", url1, opened)
 	}
@@ -156,10 +326,10 @@ func TestTUIOpenOnlyWebLinks(t *testing.T) {
 	}
 }
 
-func TestTUIIsReadOnly(t *testing.T) {
+func TestTUIHasNoDeleteOrArchiveKeys(t *testing.T) {
 	m, db := tuiModel(t)
 	before := mustRun(t, db, "ls")
-	// x, d and u change data in the CLI only. In the TUI they do nothing.
+	// x, d and u delete or archive in no way in the TUI. Only the status can change, with s.
 	press(m, "x", "d", "u", "space", "j", "x", "d", "u", "k", "x", "d", "u")
 	if after := mustRun(t, db, "ls"); after != before {
 		t.Fatalf("the TUI changed the data:\n%s\n%s", before, after)
@@ -169,6 +339,187 @@ func TestTUIIsReadOnly(t *testing.T) {
 	}
 	if m.note != "" {
 		t.Fatalf("the keys should be ignored without a note: %q", m.note)
+	}
+}
+
+// statusOf reads the status of the item with this URL, or of the topic when url is empty, through the CLI.
+func statusOf(t *testing.T, db, topic, url string) string {
+	t.Helper()
+	d := show(t, db, topic)
+	if url == "" {
+		return d.Status
+	}
+	for _, it := range d.Items {
+		if it.URL == url {
+			return it.Status
+		}
+	}
+	t.Fatalf("no item %s in %s", url, topic)
+	return ""
+}
+
+func TestTUISetTopicStatus(t *testing.T) {
+	m, db := tuiModel(t) // topic a is waiting
+	press(m, "s")
+	if m.pick == nil || m.pick.options[m.pick.cursor] != "waiting" {
+		t.Fatalf("the pop-up should open on the current status: %+v", m.pick)
+	}
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"set status", "topic a", "todo", "in-progress", "waiting", "done", "up/down choose", "enter confirm", "esc cancel"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("the pop-up lacks %q:\n%s", want, view)
+		}
+	}
+	press(m, "j", "enter")
+	if m.pick != nil {
+		t.Fatal("enter should close the pop-up")
+	}
+	if got := statusOf(t, db, "a", ""); got != "done" {
+		t.Fatalf("the status was not saved: %q", got)
+	}
+	if r, _ := m.current(); r.kind != rowTopic || m.topics[r.topic].Name != "a" || m.topics[r.topic].Status != "done" {
+		t.Fatalf("the TUI should show the new status with the cursor on topic a: %+v", r)
+	}
+	if got := statusOf(t, db, "b", ""); got != "done" {
+		t.Fatalf("topic b changed: %q", got)
+	}
+	if !strings.Contains(ansi.Strip(m.View().Content), "● done") {
+		t.Fatalf("the list should show the new status:\n%s", ansi.Strip(m.View().Content))
+	}
+}
+
+func TestTUISetItemStatus(t *testing.T) {
+	m, db := tuiModel(t)
+	press(m, "space", "j", "j", "s") // PR one is the second item of a: it is approved, and the thread has no status
+	if m.pick == nil || !slices.Equal(m.pick.options, itemStatuses["github"]) || m.pick.options[m.pick.cursor] != "approved" {
+		t.Fatalf("the pop-up should list the github statuses, on approved: %+v", m.pick)
+	}
+	if v := ansi.Strip(m.View().Content); !strings.Contains(v, "[github] PR one") || !strings.Contains(v, "merged") {
+		t.Fatalf("the pop-up should name the item and list the statuses:\n%s", v)
+	}
+	press(m, "k", "enter")
+	if got := statusOf(t, db, "a", url1); got != "open" {
+		t.Fatalf("the item status was not saved: %q", got)
+	}
+	// The time of an item comes from its source. A status change leaves it alone.
+	for _, it := range show(t, db, "a").Items {
+		if it.URL == url1 && it.LastUpdatedAt != "2026-12-06T10:00:00Z" {
+			t.Fatalf("the update time of the item changed: %s", it.LastUpdatedAt)
+		}
+	}
+	// An open PR ranks with the thread, and it is newer, so it moves up. The cursor follows it.
+	if r, _ := m.current(); r.kind != rowItem || r.item != 0 || m.topics[r.topic].Items[r.item].URL != url1 {
+		t.Fatalf("the cursor should follow the item to the top: %+v", r)
+	}
+
+	// A slack item with no status. The pop-up lists the slack statuses, on the first one.
+	press(m, "j", "s")
+	if m.pick == nil || !slices.Equal(m.pick.options, itemStatuses["slack"]) || m.pick.cursor != 0 {
+		t.Fatalf("the pop-up should list the slack statuses: %+v", m.pick)
+	}
+	press(m, "j", "enter")
+	if got := statusOf(t, db, "a", url2); got != "resolved" {
+		t.Fatalf("the slack item status was not saved: %q", got)
+	}
+	if got := statusOf(t, db, "a", url1); got != "open" {
+		t.Fatalf("the other item changed: %q", got)
+	}
+	if r, _ := m.current(); r.kind != rowItem || r.item != 1 || m.topics[r.topic].Items[r.item].URL != url2 {
+		t.Fatalf("the cursor should stay on the thread, now second: %+v", r)
+	}
+}
+
+func TestTUISetStatusCanBeCancelled(t *testing.T) {
+	m, db := tuiModel(t)
+	press(m, "s", "j", "esc")
+	if m.pick != nil {
+		t.Fatal("esc should close the pop-up")
+	}
+	if got := statusOf(t, db, "a", ""); got != "waiting" {
+		t.Fatalf("esc should not change the status: %q", got)
+	}
+	press(m, "esc") // without a pop-up, esc does nothing
+	if m.pick != nil || m.note != "" {
+		t.Fatal("esc outside the pop-up should do nothing")
+	}
+}
+
+func TestTUIPopupTakesAllKeys(t *testing.T) {
+	m, db := tuiModel(t)
+	press(m, "s")
+	for _, k := range []string{"q", "space", "a", "o", "r", "x"} {
+		if _, cmd := m.Update(key(k)); cmd != nil {
+			t.Fatalf("%s should not quit or run anything while the pop-up is open", k)
+		}
+	}
+	if m.pick == nil || len(m.rows()) != 2 || m.showArchived {
+		t.Fatalf("keys leaked out of the pop-up: pick=%v rows=%d archived=%v", m.pick, len(m.rows()), m.showArchived)
+	}
+	if got := statusOf(t, db, "a", ""); got != "waiting" {
+		t.Fatalf("the status changed: %q", got)
+	}
+	// Up and down stop at the ends of the list.
+	press(m, "k", "k", "k", "k")
+	if m.pick.cursor != 0 {
+		t.Fatalf("the cursor left the list: %d", m.pick.cursor)
+	}
+	press(m, "down", "down", "down", "down", "down", "down")
+	if m.pick.cursor != len(topicStatuses)-1 {
+		t.Fatalf("the cursor left the list: %d", m.pick.cursor)
+	}
+	// ctrl+c still quits.
+	_, cmd := m.Update(key("ctrl+c"))
+	if cmd == nil {
+		t.Fatal("ctrl+c should quit")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatal("ctrl+c should send a quit message")
+	}
+}
+
+func TestTUISameStatusChangesNothing(t *testing.T) {
+	m, db := tuiModel(t)
+	// Put the topic time far in the past, so that any write shows.
+	if _, err := m.store.db.Exec(`UPDATE topics SET last_updated_at = '2020-01-01T00:00:00Z' WHERE name = 'a'`); err != nil {
+		t.Fatal(err)
+	}
+	press(m, "s", "enter") // the pop-up starts on waiting, which is the current status
+	if d := show(t, db, "a"); d.LastUpdatedAt == nil || *d.LastUpdatedAt != "2020-01-01T00:00:00Z" {
+		t.Fatalf("choosing the same status should write nothing: %v", d.LastUpdatedAt)
+	}
+	press(m, "s", "j", "enter")
+	if d := show(t, db, "a"); d.Status != "done" || d.LastUpdatedAt == nil || *d.LastUpdatedAt == "2020-01-01T00:00:00Z" {
+		t.Fatalf("a new topic status should set the time: %+v", d)
+	}
+}
+
+func TestTUIStatusKeyWithoutRows(t *testing.T) {
+	m := openModel(t, newDB(t), 80, 10)
+	press(m, "s")
+	if m.pick != nil {
+		t.Fatal("there is nothing to change")
+	}
+}
+
+func TestTUIPopupFitsTheScreen(t *testing.T) {
+	db := newDB(t)
+	mustRun(t, db, "add", "a", "-d", "topic a")
+	m := openModel(t, db, 60, 6) // a small window. The pop-up (6 lines) is taller than the list area (5 lines).
+	press(m, "s")
+	lines := strings.Split(m.View().Content, "\n")
+	if len(lines) != 6 {
+		t.Fatalf("view is %d lines, want 6", len(lines))
+	}
+	for _, l := range lines {
+		if w := ansi.StringWidth(l); w > 60 {
+			t.Fatalf("line is %d cells wide, want at most 60: %q", w, ansi.Strip(l))
+		}
+	}
+	view := ansi.Strip(m.View().Content)
+	for _, want := range append([]string{"esc cancel"}, topicStatuses...) {
+		if !strings.Contains(view, want) {
+			t.Fatalf("the small window lacks %q:\n%s", want, view)
+		}
 	}
 }
 
@@ -210,11 +561,12 @@ func TestTUIShowArchived(t *testing.T) {
 
 func TestTUIRefresh(t *testing.T) {
 	m, db := tuiModel(t)
-	press(m, "space", "j") // the cursor is on the first item of topic a, which is url1
+	press(m, "space", "j", "j") // the cursor is on the second item of topic a, which is url1. The thread has no status, so it is first.
 
 	// The data changes under the TUI. It shows the old data until r.
 	mustRun(t, db, "item", "put", "a", "--url", "https://example.com/new", "--source", "code", "--description", "Newer item", "--updated", "2026-12-07T10:00:00Z")
 	mustRun(t, db, "add", "c", "-d", "topic c")
+	mustRun(t, db, "status", "c", "done") // keeps topic a first
 	if len(m.topics) != 2 || len(m.topics[0].Items) != 2 {
 		t.Fatalf("the TUI should not change before r: %d topics", len(m.topics))
 	}
@@ -235,6 +587,144 @@ func TestTUIRefresh(t *testing.T) {
 	}
 	if m.note != "" {
 		t.Fatalf("r should not leave a note: %q", m.note)
+	}
+}
+
+func topicNames(m *model) []string {
+	var names []string
+	for _, t := range m.topics {
+		names = append(names, t.Name)
+	}
+	return names
+}
+
+func TestTUISortsTopicsByStatusThenDue(t *testing.T) {
+	db := newDB(t)
+	// name, status, due. The names are not in the expected order.
+	for _, tc := range [][3]string{
+		{"t-z", "todo", ""},
+		{"t-a", "done", "2026-12-01"},
+		{"t-m", "waiting", "2026-12-20"},
+		{"t-b", "waiting", "2026-12-10"},
+		{"t-c", "in-progress", ""},
+		{"t-d", "", "2026-12-30"},
+		{"t-e", "todo", "2026-12-05"},
+	} {
+		add := []string{"add", tc[0]}
+		if tc[2] != "" {
+			add = append(add, "--due", tc[2])
+		}
+		mustRun(t, db, add...)
+		if tc[1] != "" {
+			mustRun(t, db, "status", tc[0], tc[1])
+		}
+	}
+	m := openModel(t, db, 100, 14)
+	// todo and no status first, by due date with no date last. Then in-progress, waiting, and done last.
+	want := []string{"t-e", "t-d", "t-z", "t-c", "t-b", "t-m", "t-a"}
+	if got := topicNames(m); !slices.Equal(got, want) {
+		t.Fatalf("topic order %v, want %v", got, want)
+	}
+
+	// The CLI keeps the order by name.
+	var listed []Topic
+	if err := json.Unmarshal([]byte(mustRun(t, db, "ls", "--json")), &listed); err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range []string{"t-a", "t-b", "t-c", "t-d", "t-e", "t-m", "t-z"} {
+		if listed[i].Name != name {
+			t.Fatalf("ls --json should stay in name order: got %s at %d", listed[i].Name, i)
+		}
+	}
+
+	// A status change moves the topic, and the cursor follows it.
+	press(m, "j", "j", "s", "j", "j", "j", "enter") // t-z: todo -> done
+	want = []string{"t-e", "t-d", "t-c", "t-b", "t-m", "t-a", "t-z"}
+	if got := topicNames(m); !slices.Equal(got, want) {
+		t.Fatalf("topic order after the change %v, want %v", got, want)
+	}
+	if r, _ := m.current(); r.kind != rowTopic || m.topics[r.topic].Name != "t-z" {
+		t.Fatalf("the cursor should follow t-z: %+v", r)
+	}
+}
+
+func TestTUISortsItemsByStatusThenDue(t *testing.T) {
+	db := newDB(t)
+	mustRun(t, db, "add", "a")
+	put := func(name, status, due, updated string) {
+		args := []string{"item", "put", "a", "--url", "https://example.com/" + name, "--source", "github", "--description", name, "--updated", updated}
+		if status != "" {
+			args = append(args, "--status", status)
+		}
+		if due != "" {
+			args = append(args, "--due", due)
+		}
+		mustRun(t, db, args...)
+	}
+	put("i1", "merged", "", "2026-12-01T00:00:00Z")
+	put("i2", "open", "2026-12-20", "2026-12-02T00:00:00Z")
+	put("i3", "open", "2026-12-10", "2026-12-03T00:00:00Z")
+	put("i4", "open", "", "2026-12-05T00:00:00Z")
+	put("i5", "draft", "", "2026-12-04T00:00:00Z")
+	put("i6", "approved", "2026-12-01", "2026-12-06T00:00:00Z")
+	m := openModel(t, db, 100, 14)
+	var got []string
+	for _, it := range m.topics[0].Items {
+		got = append(got, it.Description)
+	}
+	// open and draft first, by due date, and with no date by newest update. Then approved and merged.
+	want := []string{"i3", "i2", "i4", "i5", "i6", "i1"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("item order %v, want %v", got, want)
+	}
+	// The rows on screen follow the same order.
+	press(m, "space")
+	var onScreen []string
+	for _, l := range strings.Split(ansi.Strip(m.View().Content), "\n") {
+		for _, name := range want {
+			if strings.HasSuffix(strings.TrimSpace(l), "  "+name) {
+				onScreen = append(onScreen, name)
+			}
+		}
+	}
+	if !slices.Equal(onScreen, want) {
+		t.Fatalf("rows on screen %v, want %v", onScreen, want)
+	}
+}
+
+func TestStatusRankCoversEveryStatus(t *testing.T) {
+	// Every status a topic or an item can have must be placed on purpose.
+	finished := []string{"approved", "done", "resolved", "merged", "closed"}
+	seen := map[string]bool{}
+	all := append([]string{}, topicStatuses...)
+	for _, list := range itemStatuses {
+		all = append(all, list...)
+	}
+	open := []string{"todo", "open", "draft", "in-progress", "waiting"}
+	for _, s := range all {
+		seen[s] = true
+		if slices.Contains(finished, s) && statusRank(s) != 3 {
+			t.Errorf("%s is finished work and should rank last", s)
+		}
+		if !slices.Contains(finished, s) && !slices.Contains(open, s) {
+			t.Errorf("%s is a new status: decide where it ranks, and add it to this test", s)
+		}
+	}
+	for _, s := range finished {
+		if !seen[s] {
+			t.Errorf("%s is ranked as finished but no source has it", s)
+		}
+	}
+	for _, s := range []string{"todo", "open", "draft", ""} {
+		if statusRank(s) != 0 {
+			t.Errorf("%q should rank first", s)
+		}
+	}
+	order := []string{"todo", "in-progress", "waiting", "done"}
+	for i := 1; i < len(order); i++ {
+		if statusRank(order[i-1]) >= statusRank(order[i]) {
+			t.Errorf("%s should rank before %s", order[i-1], order[i])
+		}
 	}
 }
 
@@ -288,7 +778,7 @@ func TestTUIWideCharactersAlign(t *testing.T) {
 	db := newDB(t)
 	mustRun(t, db, "add", "请款", "-d", "desc one")
 	mustRun(t, db, "add", "invoice", "-d", "desc two")
-	m := openModel(t, db, 80, 6)
+	m := openModel(t, db, 120, 6)
 	var cols []int
 	for _, l := range strings.Split(ansi.Strip(m.View().Content), "\n") {
 		if i := strings.Index(l, "desc "); i >= 0 {

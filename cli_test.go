@@ -237,6 +237,123 @@ func TestEditTopic(t *testing.T) {
 	mustRun(t, db, "edit", "a", "-n", "a") // the same name is fine
 }
 
+func due(p *string) string {
+	if p == nil {
+		return "<null>"
+	}
+	return *p
+}
+
+func TestTopicDueDate(t *testing.T) {
+	db := newDB(t)
+	mustRun(t, db, "add", "a", "--due", "2026-12-20")
+	mustRun(t, db, "add", "b")
+	if d := show(t, db, "a"); due(d.Due) != "2026-12-20" {
+		t.Fatalf("add --due: %s", due(d.Due))
+	}
+	if d := show(t, db, "b"); d.Due != nil {
+		t.Fatalf("a topic without --due has a null due date: %s", due(d.Due))
+	}
+	// The JSON has a null, not a missing key and not an empty string.
+	if out := mustRun(t, db, "show", "b", "--json"); !strings.Contains(out, `"due": null`) {
+		t.Fatalf("expected a null due in the JSON: %s", out)
+	}
+
+	// Other edits and a new status keep the date.
+	mustRun(t, db, "edit", "a", "-d", "new description")
+	mustRun(t, db, "status", "a", "waiting")
+	if d := show(t, db, "a"); due(d.Due) != "2026-12-20" {
+		t.Fatalf("the due date was lost: %s", due(d.Due))
+	}
+
+	mustRun(t, db, "edit", "a", "--due", "2027-01-05")
+	mustRun(t, db, "edit", "b", "--due", "2027-01-06", "-d", "with both")
+	if d := show(t, db, "a"); due(d.Due) != "2027-01-05" {
+		t.Fatalf("edit --due: %s", due(d.Due))
+	}
+	if d := show(t, db, "b"); due(d.Due) != "2027-01-06" || d.Description != "with both" {
+		t.Fatalf("edit --due with -d: %+v", d)
+	}
+
+	// An empty value clears it, on add and on edit.
+	mustRun(t, db, "edit", "a", "--due", "")
+	if d := show(t, db, "a"); d.Due != nil {
+		t.Fatalf("an empty --due should clear the date: %s", due(d.Due))
+	}
+	mustRun(t, db, "add", "c", "--due", "")
+	if d := show(t, db, "c"); d.Due != nil {
+		t.Fatalf("an empty --due on add means no date: %s", due(d.Due))
+	}
+
+	var topics []Topic
+	if err := json.Unmarshal([]byte(mustRun(t, db, "ls", "--json")), &topics); err != nil {
+		t.Fatal(err)
+	}
+	if len(topics) != 3 || due(topics[1].Due) != "2027-01-06" || topics[0].Due != nil {
+		t.Fatalf("ls --json: %+v", topics)
+	}
+}
+
+func TestItemDueDate(t *testing.T) {
+	db := newDB(t)
+	mustRun(t, db, "add", "t1")
+	put := func(extra ...string) {
+		t.Helper()
+		base := []string{"item", "put", "t1", "--url", url1, "--source", "github", "--description", "x", "--updated", ts1}
+		mustRun(t, db, append(base, extra...)...)
+	}
+	got := func() string { t.Helper(); return due(show(t, db, "t1").Items[0].Due) }
+
+	put()
+	if got() != "<null>" {
+		t.Fatalf("an item without --due has a null due date: %s", got())
+	}
+	put("--due", "2026-12-20")
+	if got() != "2026-12-20" {
+		t.Fatalf("put --due on update: %s", got())
+	}
+	// The agent refreshes items without --due. That must not wipe the date.
+	put("--status", "approved")
+	if got() != "2026-12-20" {
+		t.Fatalf("a put without --due should keep the date: %s", got())
+	}
+	put("--due", "")
+	if got() != "<null>" {
+		t.Fatalf("an empty --due should clear the date: %s", got())
+	}
+	// A new item can have a date from the start.
+	mustRun(t, db, "item", "put", "t1", "--url", url2, "--source", "slack", "--description", "y", "--updated", ts1, "--due", "2026-12-18")
+	byURL := map[string]string{}
+	for _, it := range show(t, db, "t1").Items {
+		byURL[it.URL] = due(it.Due)
+	}
+	if byURL[url1] != "<null>" || byURL[url2] != "2026-12-18" {
+		t.Fatalf("add with --due: %v", byURL)
+	}
+}
+
+func TestJSONHasIDs(t *testing.T) {
+	db := newDB(t)
+	var added Topic
+	if err := json.Unmarshal([]byte(mustRun(t, db, "add", "a", "--json")), &added); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(t, db, "add", "b")
+	mustRun(t, db, "item", "put", "b", "--url", url1, "--source", "github", "--description", "x", "--updated", ts1)
+	mustRun(t, db, "item", "put", "b", "--url", url2, "--source", "slack", "--description", "y", "--updated", ts1)
+	var topics []Topic
+	if err := json.Unmarshal([]byte(mustRun(t, db, "ls", "--json")), &topics); err != nil {
+		t.Fatal(err)
+	}
+	if added.ID != 1 || len(topics) != 2 || topics[0].ID != 1 || topics[1].ID != 2 {
+		t.Fatalf("topic ids: add gave %d, ls gave %+v", added.ID, topics)
+	}
+	d := show(t, db, "b")
+	if d.ID != 2 || len(d.Items) != 2 || d.Items[0].ID == d.Items[1].ID || d.Items[0].ID == 0 || d.Items[1].ID == 0 {
+		t.Fatalf("show ids: %+v", d)
+	}
+}
+
 func TestItemPutRejectsURLFromOtherTopic(t *testing.T) {
 	db := newDB(t)
 	mustRun(t, db, "add", "a")
@@ -281,6 +398,10 @@ func TestErrors(t *testing.T) {
 		{"delete topic without name", "usage", []string{"delete", "topic"}},
 		{"delete unknown topic", "not found", []string{"delete", "topic", "nope"}},
 		{"delete unknown item", "not found", []string{"delete", "item", "https://example.com/nope"}},
+		{"add with a bad due date", "--due must be YYYY-MM-DD", []string{"add", "t3", "--due", "tomorrow"}},
+		{"edit with a bad due date", "--due must be YYYY-MM-DD", []string{"edit", "t1", "--due", "2026-12-9"}},
+		{"edit with a date that does not exist", "--due must be YYYY-MM-DD", []string{"edit", "t1", "--due", "2026-02-30"}},
+		{"item put with a bad due date", "--due must be YYYY-MM-DD", append([]string{"item", "put", "t1", "--due", "12/20"}, good...)},
 		{"unknown flag", "not defined", []string{"ls", "--nope"}},
 	}
 	for _, tt := range tests {
@@ -306,7 +427,7 @@ func TestHelp(t *testing.T) {
 			t.Fatalf("thema %s: code %d, stderr %q", arg, code, errs)
 		}
 	}
-	for _, want := range []string{"commands:", "item put flags:", "statuses:", "github  draft, open, approved, merged, closed"} {
+	for _, want := range []string{"commands:", "item put flags:", "due date", "--due DATE", "statuses:", "github  draft, open, approved, merged, closed"} {
 		if !strings.Contains(usage, want) {
 			t.Fatalf("help lacks %q:\n%s", want, usage)
 		}
@@ -373,23 +494,25 @@ func TestTextOutput(t *testing.T) {
 	mustRun(t, db, "item", "put", "t1", "--url", url1, "--source", "github", "--description", "Sync PR",
 		"--updated", ts1, "--status", "approved")
 	mustRun(t, db, "status", "t1", "waiting")
+	mustRun(t, db, "edit", "t1", "--due", "2026-12-20")
 	out := mustRun(t, db, "show", "t1")
-	for _, want := range []string{"t1\n", "status:  waiting", "[github] Sync PR\n", url1, "status: approved"} {
+	for _, want := range []string{"t1\n", "status:  waiting", "due:     2026-12-20", "[github] Sync PR\n", url1, "status: approved  due: -"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("show output lacks %q:\n%s", want, out)
 		}
 	}
 	mustRun(t, db, "add", "t2")
-	mustRun(t, db, "item", "put", "t1", "--url", url2, "--source", "slack", "--description", "Launch thread", "--updated", "2026-12-06T10:00:00Z")
+	mustRun(t, db, "item", "put", "t1", "--url", url2, "--source", "slack", "--description", "Launch thread", "--updated", "2026-12-06T10:00:00Z",
+		"--due", "2026-12-18")
 	out = mustRun(t, db, "ls")
 	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
-	// Columns: topic, status, time, description. Items: time, [source], status, description.
+	// Columns: topic, status, time, due, description. Items: time, due, [source], status, description.
 	// The topic time is the moment the status was set, so it is not checked.
 	if len(lines) != 4 ||
-		!strings.HasPrefix(lines[0], "t1  waiting      ") || !strings.HasSuffix(lines[0], "  first topic") ||
-		strings.Join(strings.Fields(lines[1]), " ") != "12-06 19:00 [slack] - Launch thread" ||
-		strings.Join(strings.Fields(lines[2]), " ") != "12-05 19:00 [github] approved Sync PR" ||
-		strings.Join(strings.Fields(lines[3]), " ") != "t2 - - -" {
+		!strings.HasPrefix(lines[0], "t1  waiting      ") || !strings.HasSuffix(lines[0], "  2026-12-20  first topic") ||
+		strings.Join(strings.Fields(lines[1]), " ") != "12-06 19:00 2026-12-18 [slack] - Launch thread" ||
+		strings.Join(strings.Fields(lines[2]), " ") != "12-05 19:00 - [github] approved Sync PR" ||
+		strings.Join(strings.Fields(lines[3]), " ") != "t2 - - - -" {
 		t.Fatalf("unexpected ls: %q", out)
 	}
 }
