@@ -156,44 +156,28 @@ func TestTUIOpenOnlyWebLinks(t *testing.T) {
 	}
 }
 
-func TestTUIDeleteItem(t *testing.T) {
+func TestTUIIsReadOnly(t *testing.T) {
 	m, db := tuiModel(t)
-	press(m, "x") // on a topic: nothing happens
+	before := mustRun(t, db, "ls")
+	// x, d and u change data in the CLI only. In the TUI they do nothing.
+	press(m, "x", "d", "u", "space", "j", "x", "d", "u", "k", "x", "d", "u")
+	if after := mustRun(t, db, "ls"); after != before {
+		t.Fatalf("the TUI changed the data:\n%s\n%s", before, after)
+	}
 	if d := show(t, db, "a"); len(d.Items) != 2 {
-		t.Fatalf("x on a topic changed something: %+v", d)
+		t.Fatalf("an item was deleted: %+v", d)
 	}
-	press(m, "space", "j", "x")
-	d := show(t, db, "a")
-	if len(d.Items) != 1 || d.Items[0].URL != url2 {
-		t.Fatalf("item was not deleted: %+v", d)
-	}
-	if r, _ := m.current(); r.kind != rowItem || m.topics[r.topic].Items[r.item].URL != url2 {
-		t.Fatalf("cursor should land on the next item: %+v", r)
+	if m.note != "" {
+		t.Fatalf("the keys should be ignored without a note: %q", m.note)
 	}
 }
 
-func TestTUIArchiveTopic(t *testing.T) {
+func TestTUIShowArchived(t *testing.T) {
 	m, db := tuiModel(t)
-	press(m, "space", "j", "d") // from an item row, d archives the whole topic
-	if out := mustRun(t, db, "ls"); !strings.HasPrefix(out, "b  ") || strings.Contains(out, "PR one") {
-		t.Fatalf("topic a should be archived: %q", out)
+	mustRun(t, db, "archive", "a")
+	if err := m.reload(); err != nil {
+		t.Fatal(err)
 	}
-	if r, ok := m.current(); !ok || m.topics[r.topic].Name != "b" || r.kind != rowTopic {
-		t.Fatalf("cursor should land on topic b: %+v", r)
-	}
-	press(m, "d")
-	if len(m.rows()) != 0 {
-		t.Fatalf("all topics should be gone: %d rows", len(m.rows()))
-	}
-	press(m, "j", "x", "o", "space", "d") // nothing to act on, and no panic
-	if !strings.Contains(m.render(), "no topics yet") {
-		t.Fatalf("empty state is missing:\n%s", m.render())
-	}
-}
-
-func TestTUIShowArchivedAndUnarchive(t *testing.T) {
-	m, db := tuiModel(t)
-	press(m, "d") // archive a. The cursor lands on b.
 	if len(m.rows()) != 1 {
 		t.Fatalf("archived topic a should be hidden: %d rows", len(m.rows()))
 	}
@@ -215,28 +199,42 @@ func TestTUIShowArchivedAndUnarchive(t *testing.T) {
 		t.Fatalf("the archived topic should be marked: %q", archivedLine)
 	}
 
-	press(m, "u") // topic b is not archived: nothing happens
-	if m.note != "" || len(m.rows()) != 2 {
-		t.Fatalf("u on an active topic changed something: note=%q rows=%d", m.note, len(m.rows()))
-	}
-	press(m, "k", "space", "j", "u") // from an item row, u unarchives the whole topic
-	if out := mustRun(t, db, "ls"); !strings.HasPrefix(out, "a  ") {
-		t.Fatalf("topic a should be listed again: %q", out)
-	}
-	if r, _ := m.current(); m.topics[r.topic].Name != "a" || m.topics[r.topic].Archived {
-		t.Fatalf("topic a should be active and under the cursor: %+v", r)
-	}
-
-	press(m, "d") // archiving while archived topics are shown keeps the topic on screen
-	if len(m.rows()) < 2 || !m.topics[0].Archived {
-		t.Fatalf("topic a should stay visible and be archived: %+v", m.topics)
-	}
-	press(m, "a") // hiding again, with the cursor on an archived topic
+	press(m, "k", "a") // hiding again, with the cursor on an archived topic
 	if len(m.topics) != 1 || m.topics[0].Name != "b" {
 		t.Fatalf("only topic b should be left: %+v", m.topics)
 	}
 	if _, ok := m.current(); !ok {
 		t.Fatal("the cursor should land on a real row")
+	}
+}
+
+func TestTUIRefresh(t *testing.T) {
+	m, db := tuiModel(t)
+	press(m, "space", "j") // the cursor is on the first item of topic a, which is url1
+
+	// The data changes under the TUI. It shows the old data until r.
+	mustRun(t, db, "item", "put", "a", "--url", "https://example.com/new", "--source", "code", "--description", "Newer item", "--updated", "2026-12-07T10:00:00Z")
+	mustRun(t, db, "add", "c", "-d", "topic c")
+	if len(m.topics) != 2 || len(m.topics[0].Items) != 2 {
+		t.Fatalf("the TUI should not change before r: %d topics", len(m.topics))
+	}
+	press(m, "r")
+	if len(m.topics) != 3 || len(m.topics[0].Items) != 3 {
+		t.Fatalf("r should show the new data: %d topics, %d items", len(m.topics), len(m.topics[0].Items))
+	}
+	// The new item is listed first, and the cursor stays on url1.
+	if r, _ := m.current(); r.kind != rowItem || m.topics[r.topic].Items[r.item].URL != url1 {
+		t.Fatalf("the cursor should stay on its item: %+v", r)
+	}
+
+	// The item under the cursor is gone: the cursor goes to its topic.
+	mustRun(t, db, "delete", "item", url1)
+	press(m, "r")
+	if r, _ := m.current(); r.kind != rowTopic || m.topics[r.topic].Name != "a" || len(m.topics[0].Items) != 2 {
+		t.Fatalf("the cursor should be on topic a: %+v", r)
+	}
+	if m.note != "" {
+		t.Fatalf("r should not leave a note: %q", m.note)
 	}
 }
 

@@ -15,7 +15,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-const help = "space fold   o open   x delete   d archive   u unarchive   a archived   q quit"
+const help = "space fold   o open   a archived   r refresh   q quit"
 
 // headerLines is the title, the column names and a rule.
 const headerLines = 3
@@ -186,52 +186,6 @@ func (m *model) open() {
 	}
 }
 
-func (m *model) deleteItem() {
-	r, ok := m.current()
-	if !ok || r.kind != rowItem {
-		return
-	}
-	if err := m.store.DeleteItem(m.topics[r.topic].Items[r.item].URL); err != nil {
-		m.note = err.Error()
-		return
-	}
-	if err := m.reload(); err != nil {
-		m.note = err.Error()
-	}
-}
-
-func (m *model) archive() {
-	r, ok := m.current()
-	if !ok {
-		return
-	}
-	name := m.topics[r.topic].Name
-	if err := m.store.ArchiveTopic(name); err != nil {
-		m.note = err.Error()
-		return
-	}
-	m.cursor = m.headerIndex(r.topic)
-	if err := m.reload(); err != nil {
-		m.note = err.Error()
-	}
-}
-
-// unarchive restores the selected topic, also from an item row.
-func (m *model) unarchive() {
-	r, ok := m.current()
-	if !ok || !m.topics[r.topic].Archived {
-		return
-	}
-	if err := m.store.UnarchiveTopic(m.topics[r.topic].Name); err != nil {
-		m.note = err.Error()
-		return
-	}
-	m.cursor = m.headerIndex(r.topic)
-	if err := m.reload(); err != nil {
-		m.note = err.Error()
-	}
-}
-
 // toggleArchived shows or hides archived topics. The cursor stays on its topic if that topic is still listed.
 func (m *model) toggleArchived() {
 	name := ""
@@ -247,6 +201,32 @@ func (m *model) toggleArchived() {
 	for i, t := range m.topics {
 		if t.Name == name {
 			m.cursor = m.headerIndex(i)
+		}
+	}
+}
+
+// refresh reads the data again. The cursor stays on its item, or on its topic if the item is gone.
+func (m *model) refresh() {
+	var name, itemURL string
+	if r, ok := m.current(); ok {
+		name = m.topics[r.topic].Name
+		if r.kind == rowItem {
+			itemURL = m.topics[r.topic].Items[r.item].URL
+		}
+	}
+	if err := m.reload(); err != nil {
+		m.note = err.Error()
+		return
+	}
+	for ti, t := range m.topics {
+		if t.Name != name {
+			continue
+		}
+		m.cursor = m.headerIndex(ti)
+		for ii, it := range t.Items {
+			if it.URL == itemURL && m.expanded[t.Name] {
+				m.cursor += ii + 1
+			}
 		}
 	}
 }
@@ -270,14 +250,10 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.toggle()
 		case "o":
 			m.open()
-		case "x":
-			m.deleteItem()
-		case "d":
-			m.archive()
-		case "u":
-			m.unarchive()
 		case "a":
 			m.toggleArchived()
+		case "r":
+			m.refresh()
 		}
 	}
 	m.settle()
