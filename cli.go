@@ -51,6 +51,7 @@ const deleteArgs = "delete (topic <name> | item <url>)"
 var commands = []struct{ usage, summary string }{
 	{addArgs, "create a topic"},
 	{"ls", "list the topics with their items"},
+	{"latest", "show the newest update time over all topics and items"},
 	{"show <topic>", "show one topic in full"},
 	{"status <topic> <status>", "set the status of a topic"},
 	{"item put <topic> [flags]", "add an item, or update the one with the same URL"},
@@ -122,6 +123,8 @@ func run(args []string, out, errw io.Writer, dbPath string) int {
 		h = cmdAdd
 	case "ls":
 		h = cmdLs
+	case "latest":
+		h = cmdLatest
 	case "show":
 		h = cmdShow
 	case "status":
@@ -226,6 +229,22 @@ func cmdLs(s *Store, args []string, out io.Writer) error {
 		}
 	}
 	return emit(out, asJSON, topics, func() string { return renderTopics(details, isTerminal(out)) })
+}
+
+func cmdLatest(s *Store, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("latest", flag.ContinueOnError)
+	_, asJSON, err := parse(fs, args, 0, "latest")
+	if err != nil {
+		return err
+	}
+	at, err := s.LatestUpdate()
+	if err != nil {
+		return err
+	}
+	res := struct {
+		LatestUpdatedAt *string `json:"latest_updated_at"`
+	}{at}
+	return emit(out, asJSON, res, func() string { return cmp.Or(deref(at), "-") + "\n" })
 }
 
 func cmdShow(s *Store, args []string, out io.Writer) error {

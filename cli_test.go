@@ -106,6 +106,45 @@ func TestStatusReplacesPreviousAndUpdatesTime(t *testing.T) {
 	}
 }
 
+func TestLatest(t *testing.T) {
+	db := newDB(t)
+	latest := func() string { return strings.TrimSpace(mustRun(t, db, "latest")) }
+	if got := latest(); got != "-" {
+		t.Fatalf("empty db: got %q", got)
+	}
+	var res struct {
+		LatestUpdatedAt *string `json:"latest_updated_at"`
+	}
+	if err := json.Unmarshal([]byte(mustRun(t, db, "latest", "--json")), &res); err != nil || res.LatestUpdatedAt != nil {
+		t.Fatalf("empty db json: %+v, %v", res, err)
+	}
+	mustRun(t, db, "add", "t1")
+	if got := latest(); got != "-" {
+		t.Fatalf("a topic with no update time: got %q", got)
+	}
+	// An offset time is stored as UTC, and the larger time wins.
+	mustRun(t, db, "item", "put", "t1", "--url", url2, "--source", "slack", "--description", "x", "--updated", ts2)
+	if got := latest(); got != "2026-12-05T02:30:00Z" {
+		t.Fatalf("one item: got %q", got)
+	}
+	mustRun(t, db, "item", "put", "t1", "--url", url1, "--source", "github", "--description", "x", "--updated", ts1)
+	if got := latest(); got != ts1 {
+		t.Fatalf("two items: got %q, want %q", got, ts1)
+	}
+	// An archived topic still counts.
+	mustRun(t, db, "archive", "t1")
+	if got := latest(); got != ts1 {
+		t.Fatalf("archived topic: got %q, want %q", got, ts1)
+	}
+	// A topic status sets the topic time to now, which is newer.
+	mustRun(t, db, "add", "t2")
+	mustRun(t, db, "status", "t2", "todo")
+	if got := latest(); got <= ts1 {
+		t.Fatalf("after status: got %q, want a time after %q", got, ts1)
+	}
+	mustFail(t, db, "usage: thema latest", "latest", "extra")
+}
+
 func TestItemPutUpdatesExistingAndKeepsStatus(t *testing.T) {
 	db := newDB(t)
 	mustRun(t, db, "add", "t1")

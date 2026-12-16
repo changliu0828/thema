@@ -267,6 +267,19 @@ func (s *Store) PutItem(topic string, it Item) (string, error) {
 	return action, tx.Commit()
 }
 
+// LatestUpdate returns the newest last_updated_at over all topics and items, archived ones included.
+// It is nil when nothing has an update time. Every time is stored as UTC RFC 3339, so the text order is the time order.
+func (s *Store) LatestUpdate() (*string, error) {
+	var latest *string
+	err := s.db.QueryRow(`
+		SELECT MAX(at) FROM (
+			SELECT last_updated_at AS at FROM topics
+			UNION ALL
+			SELECT last_updated_at FROM items
+		)`).Scan(&latest)
+	return latest, err
+}
+
 // DeleteItem removes an item for good. PutItem can add the URL again.
 func (s *Store) DeleteItem(url string) error {
 	res, err := s.db.Exec(`DELETE FROM items WHERE url = ?`, url)
