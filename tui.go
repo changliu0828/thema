@@ -55,12 +55,14 @@ var (
 func statusStyle(status string) lipgloss.Style {
 	color := ""
 	switch status {
-	case "approved", "merged", "done", "resolved":
+	case "approved", "done", "resolved":
 		color = "2" // green
+	case "merged":
+		color = "5" // magenta, like GitHub
 	case "open", "in-progress":
 		color = "3" // yellow
 	case "waiting":
-		color = "5" // magenta
+		color = "6" // cyan
 	case "todo", "draft":
 		color = "4" // blue
 	case "closed":
