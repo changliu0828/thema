@@ -6,6 +6,10 @@ A piece of work is spread across Slack threads, GitHub PRs, Jira issues, Notion 
 
 thema has no AI and no network access. It only stores and shows what you, or an agent, write through the CLI. A common setup: ask an AI agent to read your Slack, GitHub and Jira, then write the changes with `thema item put` and `thema status`.
 
+![Topics with one topic unfolded](docs/overview.png)
+
+![Setting the status of an item](docs/status.png)
+
 ## Install
 
 Needs Go 1.27.4 or later.
