@@ -12,7 +12,9 @@ thema has no AI and no network access. It only stores and shows what you, or an 
 
 ## Install
 
-Needs Go 1.27.4 or later.
+Download a binary for macOS or Linux from [Releases](https://github.com/changliu0828/thema/releases), unpack it and put `thema` on your `PATH`.
+
+Or build it with Go 1.27.4 or later:
 
 ```sh
 go install github.com/changliu0828/thema@latest
