@@ -51,27 +51,50 @@ var (
 	cursorStyle = lipgloss.NewStyle().Reverse(true)
 )
 
-// statusStyle colors a status with the terminal's own palette, so it follows the theme.
-func statusStyle(status string) lipgloss.Style {
-	color := ""
-	switch status {
-	case "approved", "done", "resolved":
-		color = "2" // green
-	case "merged":
-		color = "5" // magenta, like GitHub
-	case "open", "in-progress":
-		color = "3" // yellow
-	case "waiting":
-		color = "6" // cyan
-	case "todo", "draft":
-		color = "4" // blue
-	case "closed":
-		color = "1" // red
+// phase is where a status stands in its work, the same for every source.
+// The status text keeps the source's own word. The mark before it shows the phase.
+type phase int
+
+const (
+	phaseNone    phase = iota // no status, or a status not in phases
+	phaseTodo                 // not started
+	phaseActive               // in progress, the next step is mine
+	phaseWaiting              // waiting on someone else
+	phaseDone                 // finished
+	phaseDropped              // closed without being done
+)
+
+// phases maps each status to its phase, by source. The statuses of a topic are under "".
+// The same word can mean different things: a closed GitHub PR was dropped, a closed Jira issue is done.
+var phases = map[string]map[string]phase{
+	"":       {"todo": phaseTodo, "in-progress": phaseActive, "waiting": phaseWaiting, "done": phaseDone},
+	"github": {"draft": phaseActive, "open": phaseWaiting, "approved": phaseActive, "merged": phaseDone, "closed": phaseDropped},
+	"jira":   {"todo": phaseTodo, "in-progress": phaseActive, "done": phaseDone, "closed": phaseDone},
+	"slack":  {"open": phaseActive, "resolved": phaseDone},
+	"notion": {"todo": phaseTodo, "in-progress": phaseActive, "done": phaseDone},
+	"code":   {"open": phaseTodo, "done": phaseDone},
+}
+
+func phaseOf(source, status string) phase { return phases[source][status] }
+
+// phaseMarks are the mark and the color of each phase. The colors come from the terminal's own palette,
+// so they follow the theme. The shape tells the phases apart without color.
+var phaseMarks = [...]struct{ glyph, color string }{
+	phaseNone:    {"·", ""},
+	phaseTodo:    {"○", "4"}, // blue
+	phaseActive:  {"●", "3"}, // yellow
+	phaseWaiting: {"◐", "6"}, // cyan
+	phaseDone:    {"✓", "2"}, // green
+	phaseDropped: {"✗", ""},
+}
+
+// statusMark is the mark of a status, colored by its phase.
+func statusMark(source, status string) seg {
+	m := phaseMarks[phaseOf(source, status)]
+	if m.color == "" {
+		return with(faintStyle, m.glyph+" ")
 	}
-	if color == "" {
-		return faintStyle
-	}
-	return lipgloss.NewStyle().Foreground(lipgloss.Color(color))
+	return with(lipgloss.NewStyle().Foreground(lipgloss.Color(m.color)), m.glyph+" ")
 }
 
 // launch opens a URL in the default browser. Tests replace it.
@@ -117,6 +140,7 @@ type row struct {
 // picker is the pop-up that lists the statuses to choose from.
 type picker struct {
 	label   string   // what is changed, shown in the title
+	source  string   // the item's source, "" for a topic
 	options []string // the allowed statuses
 	current string   // the status now
 	cursor  int      // index into options
@@ -143,16 +167,11 @@ func newModel(s *Store) (*model, error) {
 	return m, nil
 }
 
-// statusRank orders the statuses in the TUI: work still to do first, finished work last.
+// statusRank orders the statuses in the TUI by phase: work still to do first, finished work last.
 // No status, and a status that is not listed, rank with todo.
-func statusRank(status string) int {
-	switch status {
-	case "in-progress":
-		return 1
-	case "waiting":
-		return 2
-	case "approved", "done", "resolved", "merged", "closed":
-		return 3
+func statusRank(source, status string) int {
+	if p := phaseOf(source, status); p > phaseNone {
+		return int(p) - 1
 	}
 	return 0
 }
@@ -183,11 +202,11 @@ func (m *model) reload() error {
 		return err
 	}
 	slices.SortStableFunc(m.topics, func(a, b TopicDetail) int {
-		return cmp.Or(cmp.Compare(statusRank(a.Status), statusRank(b.Status)), compareDue(a.Due, b.Due))
+		return cmp.Or(cmp.Compare(statusRank("", a.Status), statusRank("", b.Status)), compareDue(a.Due, b.Due))
 	})
 	for _, t := range m.topics {
 		slices.SortStableFunc(t.Items, func(a, b Item) int {
-			return cmp.Or(cmp.Compare(statusRank(a.Status), statusRank(b.Status)), compareDue(a.Due, b.Due))
+			return cmp.Or(cmp.Compare(statusRank(a.Source, a.Status), statusRank(b.Source, b.Status)), compareDue(a.Due, b.Due))
 		})
 	}
 	return nil
@@ -324,7 +343,7 @@ func (m *model) openPicker() {
 		p.apply = func(status string) error { _, err := m.store.SetStatus(t.Name, status); return err }
 	} else {
 		it := t.Items[r.item]
-		p.label = "[" + it.Source + "] " + it.Description
+		p.label, p.source = "["+it.Source+"] "+it.Description, it.Source
 		p.options, p.current = itemStatuses[it.Source], it.Status
 		p.apply = func(status string) error { return m.store.SetItemStatus(it.URL, status) }
 	}
@@ -450,16 +469,16 @@ func (m *model) line(r row, nameWidth int, selected bool) string {
 			marker = "▾ "
 		}
 		status := cmp.Or(t.Status, "-")
-		text, dot, desc := plain, statusStyle(t.Status), cmp.Or(t.Description, "-")
+		text, mark, desc := plain, statusMark("", t.Status), cmp.Or(t.Description, "-")
 		if t.Archived {
 			// An archived topic is all grey and says so.
 			text = func(s string) seg { return with(faintStyle, s) }
-			dot, desc = faintStyle, "[archived] "+desc
+			mark, desc = with(faintStyle, mark.text), "[archived] "+desc
 		}
 		return m.fit([]seg{
 			text(marker + pad(t.Name, nameWidth) + "  "),
 			with(faintStyle, pad(strconv.FormatInt(t.ID, 10), idWidth)+"  "),
-			with(dot, "● "),
+			mark,
 			text(pad(status, statusWidth)),
 			with(faintStyle, "  "+pad(dateTime(deref(t.LastUpdatedAt)), dateTimeWidth)+"  "+pad(dateTime(t.CreatedAt), dateTimeWidth)+"  "),
 			text(pad(dueText(t.Due), dueWidth) + "  "),
@@ -470,7 +489,7 @@ func (m *model) line(r row, nameWidth int, selected bool) string {
 	return m.fit([]seg{
 		with(faintStyle, "    "+pad("["+it.Source+"]", nameWidth-2)+"  "),
 		with(faintStyle, pad(strconv.FormatInt(it.ID, 10), idWidth)+"  "),
-		with(statusStyle(it.Status), "● "),
+		statusMark(it.Source, it.Status),
 		plain(pad(cmp.Or(it.Status, "-"), statusWidth)),
 		with(faintStyle, "  "+pad(dateTime(it.LastUpdatedAt), dateTimeWidth)+"  "+pad("-", dateTimeWidth)+"  "), // an item has no created time
 		plain(pad(dueText(it.Due), dueWidth) + "  "),
@@ -507,7 +526,7 @@ func (m *model) pickerLines() []string {
 		}
 	}
 	for i, opt := range p.options {
-		lines = append(lines, m.fit([]seg{plain("  "), with(statusStyle(opt), "● "), plain(opt)}, i == p.cursor))
+		lines = append(lines, m.fit([]seg{plain("  "), statusMark(p.source, opt), plain(opt)}, i == p.cursor))
 	}
 	return lines
 }

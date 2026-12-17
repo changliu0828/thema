@@ -119,11 +119,11 @@ func TestTUIShowsStatuses(t *testing.T) {
 			threadLine = l
 		}
 	}
-	if !strings.Contains(topicLine, "● waiting ") {
+	if !strings.Contains(topicLine, "◐ waiting ") {
 		t.Fatalf("the topic row should show its status: %q", topicLine)
 	}
 	if !strings.Contains(prLine, "● approved ") || !strings.Contains(prLine, "[github]") ||
-		!strings.Contains(threadLine, "● - ") || !strings.Contains(threadLine, "[slack]") {
+		!strings.Contains(threadLine, "· - ") || !strings.Contains(threadLine, "[slack]") {
 		t.Fatalf("item rows should show status and source:\n%q\n%q", prLine, threadLine)
 	}
 	if head := ansi.Strip(m.View().Content); !strings.Contains(head, "TOPIC") || !strings.Contains(head, "DESCRIPTION") {
@@ -197,8 +197,8 @@ func TestTUIShowsID(t *testing.T) {
 	press(m, "j", "space")
 	view := ansi.Strip(m.View().Content)
 	lines := strings.Split(view, "\n")
-	// The ID comes right after the first column, before the status dot.
-	idCell := func(id int64) string { return fmt.Sprintf("  %-*d  ● ", idWidth, id) }
+	// The ID comes right after the first column, before the status mark.
+	idCell := func(id int64) string { return fmt.Sprintf("  %-*d  ", idWidth, id) }
 	for _, c := range []struct {
 		desc string
 		id   int64
@@ -248,9 +248,9 @@ func TestTUIItemsLineUpWithTheHeader(t *testing.T) {
 		}
 		id := fmt.Sprintf("%-*d  ", idWidth, 1) // the topic and its item both have id 1
 		for _, c := range []struct{ column, head, topic, item string }{
-			{"status", "STATUS", "●", "●"},
+			{"status", "STATUS", "· -", "● approved"},
 			{"due", "DUE", "2026-12-20", "2026-12-18"},
-			{"id", "ID  ", id + "●", id + "●"},
+			{"id", "ID  ", id + "·", id + "●"},
 			{"description", "DESCRIPTION", "TOPICDESC", "ITEMDESC"},
 		} {
 			h := at(head, c.head)
@@ -383,7 +383,7 @@ func TestTUISetTopicStatus(t *testing.T) {
 	if got := statusOf(t, db, "b", ""); got != "done" {
 		t.Fatalf("topic b changed: %q", got)
 	}
-	if !strings.Contains(ansi.Strip(m.View().Content), "● done") {
+	if !strings.Contains(ansi.Strip(m.View().Content), "✓ done") {
 		t.Fatalf("the list should show the new status:\n%s", ansi.Strip(m.View().Content))
 	}
 }
@@ -407,13 +407,13 @@ func TestTUISetItemStatus(t *testing.T) {
 			t.Fatalf("the update time of the item changed: %s", it.LastUpdatedAt)
 		}
 	}
-	// An open PR ranks with the thread, and it is newer, so it moves up. The cursor follows it.
-	if r, _ := m.current(); r.kind != rowItem || r.item != 0 || m.topics[r.topic].Items[r.item].URL != url1 {
-		t.Fatalf("the cursor should follow the item to the top: %+v", r)
+	// An open PR waits on review, so it still ranks after the thread with no status. The cursor stays on it.
+	if r, _ := m.current(); r.kind != rowItem || r.item != 1 || m.topics[r.topic].Items[r.item].URL != url1 {
+		t.Fatalf("the cursor should stay on the item: %+v", r)
 	}
 
-	// A slack item with no status. The pop-up lists the slack statuses, on the first one.
-	press(m, "j", "s")
+	// A slack item with no status, above the PR. The pop-up lists the slack statuses, on the first one.
+	press(m, "k", "s")
 	if m.pick == nil || !slices.Equal(m.pick.options, itemStatuses["slack"]) || m.pick.cursor != 0 {
 		t.Fatalf("the pop-up should list the slack statuses: %+v", m.pick)
 	}
@@ -425,7 +425,7 @@ func TestTUISetItemStatus(t *testing.T) {
 		t.Fatalf("the other item changed: %q", got)
 	}
 	if r, _ := m.current(); r.kind != rowItem || r.item != 1 || m.topics[r.topic].Items[r.item].URL != url2 {
-		t.Fatalf("the cursor should stay on the thread, now second: %+v", r)
+		t.Fatalf("the cursor should follow the thread, now done and second: %+v", r)
 	}
 }
 
@@ -672,8 +672,9 @@ func TestTUISortsItemsByStatusThenDue(t *testing.T) {
 	for _, it := range m.topics[0].Items {
 		got = append(got, it.Description)
 	}
-	// open and draft first, by due date, and with no date by newest update. Then approved and merged.
-	want := []string{"i3", "i2", "i4", "i5", "i6", "i1"}
+	// approved and draft first (my next step), by due date. Then open (waiting on review),
+	// by due date, and with no date by newest update. Then merged.
+	want := []string{"i6", "i5", "i3", "i2", "i4", "i1"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("item order %v, want %v", got, want)
 	}
@@ -692,37 +693,41 @@ func TestTUISortsItemsByStatusThenDue(t *testing.T) {
 	}
 }
 
-func TestStatusRankCoversEveryStatus(t *testing.T) {
-	// Every status a topic or an item can have must be placed on purpose.
-	finished := []string{"approved", "done", "resolved", "merged", "closed"}
-	seen := map[string]bool{}
-	all := append([]string{}, topicStatuses...)
-	for _, list := range itemStatuses {
-		all = append(all, list...)
+func TestEveryStatusHasAPhase(t *testing.T) {
+	// Every status a topic or an item can have must be placed in a phase on purpose, and only those.
+	lists := map[string][]string{"": topicStatuses}
+	for src, list := range itemStatuses {
+		lists[src] = list
 	}
-	open := []string{"todo", "open", "draft", "in-progress", "waiting"}
-	for _, s := range all {
-		seen[s] = true
-		if slices.Contains(finished, s) && statusRank(s) != 3 {
-			t.Errorf("%s is finished work and should rank last", s)
+	for src, list := range lists {
+		for _, s := range list {
+			if phaseOf(src, s) == phaseNone {
+				t.Errorf("%q status %q has no phase", src, s)
+			}
 		}
-		if !slices.Contains(finished, s) && !slices.Contains(open, s) {
-			t.Errorf("%s is a new status: decide where it ranks, and add it to this test", s)
+		if len(phases[src]) != len(list) {
+			t.Errorf("%q: phases has %d statuses, the source has %d", src, len(phases[src]), len(list))
 		}
 	}
-	for _, s := range finished {
-		if !seen[s] {
-			t.Errorf("%s is ranked as finished but no source has it", s)
-		}
+	if len(phases) != len(lists) {
+		t.Errorf("phases has %d sources, want %d", len(phases), len(lists))
 	}
-	for _, s := range []string{"todo", "open", "draft", ""} {
-		if statusRank(s) != 0 {
-			t.Errorf("%q should rank first", s)
-		}
+}
+
+func TestStatusRankFollowsPhase(t *testing.T) {
+	// The same word can rank differently by source.
+	if statusRank("jira", "closed") != statusRank("", "done") || statusRank("github", "closed") <= statusRank("", "done") {
+		t.Error("a closed Jira issue is done; a closed PR was dropped and ranks after done")
+	}
+	if statusRank("github", "approved") >= statusRank("", "done") {
+		t.Error("an approved PR still needs a merge and ranks before done")
+	}
+	if statusRank("", "") != statusRank("", "todo") || statusRank("github", "nope") != statusRank("", "todo") {
+		t.Error("no status, and an unknown status, rank with todo")
 	}
 	order := []string{"todo", "in-progress", "waiting", "done"}
 	for i := 1; i < len(order); i++ {
-		if statusRank(order[i-1]) >= statusRank(order[i]) {
+		if statusRank("", order[i-1]) >= statusRank("", order[i]) {
 			t.Errorf("%s should rank before %s", order[i-1], order[i])
 		}
 	}
