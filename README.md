@@ -12,7 +12,13 @@ thema has no AI and no network access. It only stores and shows what you, or an 
 
 ## Install
 
-Download a binary for macOS or Linux from [Releases](https://github.com/changliu0828/thema/releases), unpack it and put `thema` on your `PATH`.
+With Homebrew, on macOS or Linux:
+
+```sh
+brew install --cask changliu0828/tap/thema
+```
+
+Or download a binary from [Releases](https://github.com/changliu0828/thema/releases), unpack it and put `thema` on your `PATH`.
 
 Or build it with Go 1.27.4 or later:
 

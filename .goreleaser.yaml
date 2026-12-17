@@ -15,3 +15,20 @@ checksum:
 
 changelog:
   sort: asc
+
+homebrew_casks:
+  - name: thema
+    description: Group scattered work into topics and show them on one screen
+    homepage: https://github.com/changliu0828/thema
+    license: MIT
+    repository:
+      owner: changliu0828
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    hooks:
+      post:
+        # The binary is not signed, so remove the quarantine flag or macOS blocks it.
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/thema"]
+          end
