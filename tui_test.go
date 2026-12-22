@@ -504,7 +504,7 @@ func TestTUIStatusKeyWithoutRows(t *testing.T) {
 func TestTUIPopupFitsTheScreen(t *testing.T) {
 	db := newDB(t)
 	mustRun(t, db, "add", "a", "-d", "topic a")
-	m := openModel(t, db, 60, 6) // a small window. The pop-up (6 lines) is taller than the list area (5 lines).
+	m := openModel(t, db, 60, 6) // a small window. The pop-up (7 lines) is taller than the list area (5 lines).
 	press(m, "s")
 	lines := strings.Split(m.View().Content, "\n")
 	if len(lines) != 6 {
@@ -525,7 +525,7 @@ func TestTUIPopupFitsTheScreen(t *testing.T) {
 
 func TestTUIShowArchived(t *testing.T) {
 	m, db := tuiModel(t)
-	mustRun(t, db, "archive", "a")
+	mustRun(t, db, "status", "a", "archived")
 	if err := m.reload(); err != nil {
 		t.Fatal(err)
 	}
@@ -546,7 +546,7 @@ func TestTUIShowArchived(t *testing.T) {
 			archivedLine = l
 		}
 	}
-	if !strings.Contains(archivedLine, "[archived]") {
+	if !strings.Contains(archivedLine, "- archived") {
 		t.Fatalf("the archived topic should be marked: %q", archivedLine)
 	}
 
@@ -556,6 +556,32 @@ func TestTUIShowArchived(t *testing.T) {
 	}
 	if _, ok := m.current(); !ok {
 		t.Fatal("the cursor should land on a real row")
+	}
+}
+
+func TestTUIArchiveAndRestoreWithStatus(t *testing.T) {
+	m, db := tuiModel(t)
+	press(m, "s", "j", "j", "enter") // topic a: waiting, done, archived
+	if got := statusOf(t, db, "a", ""); got != "archived" {
+		t.Fatalf("status is %q, want archived", got)
+	}
+	if len(m.topics) != 1 || m.topics[0].Name != "b" {
+		t.Fatalf("topic a should be hidden: %+v", m.topics)
+	}
+	if r, ok := m.current(); !ok || m.topics[r.topic].Name != "b" {
+		t.Fatal("the cursor should land on topic b")
+	}
+
+	press(m, "a", "j") // archived topics are last
+	if r, _ := m.current(); m.topics[r.topic].Name != "a" {
+		t.Fatalf("the cursor should be on topic a: %+v", r)
+	}
+	press(m, "s", "k", "enter", "a") // back to done, then hide archived topics
+	if got := statusOf(t, db, "a", ""); got != "done" {
+		t.Fatalf("status is %q, want done", got)
+	}
+	if len(m.topics) != 2 {
+		t.Fatalf("topic a should be listed again: %+v", m.topics)
 	}
 }
 
@@ -725,7 +751,7 @@ func TestStatusRankFollowsPhase(t *testing.T) {
 	if statusRank("", "") != statusRank("", "todo") || statusRank("github", "nope") != statusRank("", "todo") {
 		t.Error("no status, and an unknown status, rank with todo")
 	}
-	order := []string{"todo", "in-progress", "waiting", "done"}
+	order := []string{"todo", "in-progress", "waiting", "done", "archived"}
 	for i := 1; i < len(order); i++ {
 		if statusRank("", order[i-1]) >= statusRank("", order[i]) {
 			t.Errorf("%s should rank before %s", order[i-1], order[i])

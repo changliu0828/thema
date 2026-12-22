@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS topics (
 	name TEXT NOT NULL UNIQUE,
 	description TEXT NOT NULL DEFAULT '',
 	created_at TEXT NOT NULL,
-	archived_at TEXT,
+	archived_at TEXT, -- not used. archived is a status now
 	last_updated_at TEXT,
 	status TEXT NOT NULL DEFAULT '',
 	due TEXT
@@ -76,7 +76,6 @@ type Topic struct {
 	LastUpdatedAt *string `json:"last_updated_at"`
 	Status        string  `json:"status"`
 	Due           *string `json:"due"`
-	Archived      bool    `json:"-"`
 }
 
 type Item struct {
@@ -135,7 +134,7 @@ func topicID(db *sql.DB, name string) (int64, error) {
 }
 
 const topicSelect = `
-	SELECT t.id, t.name, t.description, t.created_at, t.last_updated_at, t.status, t.due, t.archived_at IS NOT NULL
+	SELECT t.id, t.name, t.description, t.created_at, t.last_updated_at, t.status, t.due
 	FROM topics t`
 
 // AddTopic creates a topic. A nil or empty due means no due date.
@@ -164,7 +163,7 @@ func (s *Store) AddTopic(name, description string, due *string) (Topic, error) {
 
 // ListTopics lists the topics by name. Archived topics are only included on request.
 func (s *Store) ListTopics(includeArchived bool) ([]Topic, error) {
-	rows, err := s.db.Query(topicSelect+` WHERE (? OR t.archived_at IS NULL) ORDER BY t.name`, includeArchived)
+	rows, err := s.db.Query(topicSelect+` WHERE (? OR t.status <> ?) ORDER BY t.name`, includeArchived, statusArchived)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +171,7 @@ func (s *Store) ListTopics(includeArchived bool) ([]Topic, error) {
 	topics := []Topic{}
 	for rows.Next() {
 		var t Topic
-		if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.CreatedAt, &t.LastUpdatedAt, &t.Status, &t.Due, &t.Archived); err != nil {
+		if err := rows.Scan(&t.ID, &t.Name, &t.Description, &t.CreatedAt, &t.LastUpdatedAt, &t.Status, &t.Due); err != nil {
 			return nil, err
 		}
 		topics = append(topics, t)
@@ -188,7 +187,7 @@ func (s *Store) GetTopic(name string) (TopicDetail, error) {
 	}
 	t := &d.Topic
 	if err := s.db.QueryRow(topicSelect+` WHERE t.id = ?`, id).Scan(
-		&t.ID, &t.Name, &t.Description, &t.CreatedAt, &t.LastUpdatedAt, &t.Status, &t.Due, &t.Archived); err != nil {
+		&t.ID, &t.Name, &t.Description, &t.CreatedAt, &t.LastUpdatedAt, &t.Status, &t.Due); err != nil {
 		return d, err
 	}
 	rows, err := s.db.Query(`
@@ -314,27 +313,6 @@ func (s *Store) DeleteTopic(name string) error {
 		return err
 	}
 	return tx.Commit()
-}
-
-// ArchiveTopic hides a topic from ListTopics, unless includeArchived is set. Archiving twice keeps the first time.
-func (s *Store) ArchiveTopic(name string) error {
-	tid, err := topicID(s.db, name)
-	if err != nil {
-		return err
-	}
-	_, err = s.db.Exec(`UPDATE topics SET archived_at = COALESCE(archived_at, ?) WHERE id = ?`, stamp(time.Now()), tid)
-	return err
-}
-
-// UnarchiveTopic shows an archived topic in ListTopics again.
-// Unarchiving a topic that is not archived is not an error.
-func (s *Store) UnarchiveTopic(name string) error {
-	tid, err := topicID(s.db, name)
-	if err != nil {
-		return err
-	}
-	_, err = s.db.Exec(`UPDATE topics SET archived_at = NULL WHERE id = ?`, tid)
-	return err
 }
 
 // EditTopic changes the name, the description or the due date of a topic. A nil argument keeps the old value.

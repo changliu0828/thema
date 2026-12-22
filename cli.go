@@ -19,8 +19,11 @@ var sources = []string{"slack", "github", "notion", "jira", "code"}
 
 var sourceList = strings.Join(sources, ", ")
 
+// statusArchived is the topic status that hides a topic from ls, and from the TUI until a is pressed.
+const statusArchived = "archived"
+
 // topicStatuses are the states of a topic.
-var topicStatuses = []string{"todo", "in-progress", "waiting", "done"}
+var topicStatuses = []string{"todo", "in-progress", "waiting", "done", statusArchived}
 
 // itemStatuses are the states of an item, by source.
 var itemStatuses = map[string][]string{
@@ -53,11 +56,9 @@ var commands = []struct{ usage, summary string }{
 	{"ls", "list the topics with their items"},
 	{"latest", "show the newest update time over all topics and items"},
 	{"show <topic>", "show one topic in full"},
-	{"status <topic> <status>", "set the status of a topic"},
+	{"status <topic> <status>", "set the status of a topic. archived hides it from ls"},
 	{"item put <topic> [flags]", "add an item, or update the one with the same URL"},
 	{editArgs, "change the name, the description or the due date of a topic"},
-	{"archive <topic>", "hide a topic from ls"},
-	{"unarchive <topic>", "show an archived topic again"},
 	{"delete topic <name>", "delete a topic and its items"},
 	{"delete item <url>", "delete one item"},
 	{"help", "show this text"},
@@ -133,10 +134,6 @@ func run(args []string, out, errw io.Writer, dbPath string) int {
 		h = cmdItem
 	case "edit":
 		h = cmdEdit
-	case "archive":
-		h = topicCmd("archive", "archived", (*Store).ArchiveTopic)
-	case "unarchive":
-		h = topicCmd("unarchive", "unarchived", (*Store).UnarchiveTopic)
 	case "delete":
 		h = cmdDelete
 	case "tui":
@@ -365,26 +362,6 @@ func cmdEdit(s *Store, args []string, out io.Writer) error {
 		Action string `json:"action"`
 	}{final, "edited"}
 	return emit(out, asJSON, res, func() string { return fmt.Sprintf("edited topic %q\n", final) })
-}
-
-// topicCmd builds the handler of a command that takes one topic name.
-// past is the verb in the past tense, for the output.
-func topicCmd(verb, past string, do func(*Store, string) error) handler {
-	return func(s *Store, args []string, out io.Writer) error {
-		fs := flag.NewFlagSet(verb, flag.ContinueOnError)
-		pos, asJSON, err := parse(fs, args, 1, verb+" <topic>")
-		if err != nil {
-			return err
-		}
-		if err := do(s, pos[0]); err != nil {
-			return err
-		}
-		res := struct {
-			Topic  string `json:"topic"`
-			Action string `json:"action"`
-		}{pos[0], past}
-		return emit(out, asJSON, res, func() string { return fmt.Sprintf("%s topic %q\n", past, pos[0]) })
-	}
 }
 
 func cmdDelete(s *Store, args []string, out io.Writer) error {
