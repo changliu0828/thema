@@ -56,18 +56,19 @@ var (
 type phase int
 
 const (
-	phaseNone    phase = iota // no status, or a status not in phases
-	phaseTodo                 // not started
-	phaseActive               // in progress, the next step is mine
-	phaseWaiting              // waiting on someone else
-	phaseDone                 // finished
-	phaseDropped              // closed without being done
+	phaseNone     phase = iota // no status, or a status not in phases
+	phaseTodo                  // not started
+	phaseActive                // in progress, the next step is mine
+	phaseWaiting               // waiting on someone else
+	phaseDone                  // finished
+	phaseDropped               // closed without being done
+	phaseArchived              // hidden until a is pressed
 )
 
 // phases maps each status to its phase, by source. The statuses of a topic are under "".
 // The same word can mean different things: a closed GitHub PR was dropped, a closed Jira issue is done.
 var phases = map[string]map[string]phase{
-	"":       {"todo": phaseTodo, "in-progress": phaseActive, "waiting": phaseWaiting, "done": phaseDone},
+	"":       {"todo": phaseTodo, "in-progress": phaseActive, "waiting": phaseWaiting, "done": phaseDone, statusArchived: phaseArchived},
 	"github": {"draft": phaseActive, "open": phaseWaiting, "approved": phaseActive, "merged": phaseDone, "closed": phaseDropped},
 	"jira":   {"todo": phaseTodo, "in-progress": phaseActive, "done": phaseDone, "closed": phaseDone},
 	"slack":  {"open": phaseActive, "resolved": phaseDone},
@@ -80,12 +81,13 @@ func phaseOf(source, status string) phase { return phases[source][status] }
 // phaseMarks are the mark and the color of each phase. The colors come from the terminal's own palette,
 // so they follow the theme. The shape tells the phases apart without color.
 var phaseMarks = [...]struct{ glyph, color string }{
-	phaseNone:    {"·", ""},
-	phaseTodo:    {"○", "4"}, // blue
-	phaseActive:  {"●", "3"}, // yellow
-	phaseWaiting: {"◐", "6"}, // cyan
-	phaseDone:    {"✓", "2"}, // green
-	phaseDropped: {"✗", ""},
+	phaseNone:     {"·", ""},
+	phaseTodo:     {"○", "4"}, // blue
+	phaseActive:   {"●", "3"}, // yellow
+	phaseWaiting:  {"◐", "6"}, // cyan
+	phaseDone:     {"✓", "2"}, // green
+	phaseDropped:  {"✗", ""},
+	phaseArchived: {"-", ""},
 }
 
 // statusMark is the mark of a status, colored by its phase.
@@ -469,20 +471,19 @@ func (m *model) line(r row, nameWidth int, selected bool) string {
 			marker = "▾ "
 		}
 		status := cmp.Or(t.Status, "-")
-		text, mark, desc := plain, statusMark("", t.Status), cmp.Or(t.Description, "-")
-		if t.Archived {
-			// An archived topic is all grey and says so.
+		text := plain
+		if t.Status == statusArchived {
+			// An archived topic is all grey.
 			text = func(s string) seg { return with(faintStyle, s) }
-			mark, desc = with(faintStyle, mark.text), "[archived] "+desc
 		}
 		return m.fit([]seg{
 			text(marker + pad(t.Name, nameWidth) + "  "),
 			with(faintStyle, pad(strconv.FormatInt(t.ID, 10), idWidth)+"  "),
-			mark,
+			statusMark("", t.Status),
 			text(pad(status, statusWidth)),
 			with(faintStyle, "  "+pad(dateTime(deref(t.LastUpdatedAt)), dateTimeWidth)+"  "+pad(dateTime(t.CreatedAt), dateTimeWidth)+"  "),
 			text(pad(dueText(t.Due), dueWidth) + "  "),
-			text(desc),
+			text(cmp.Or(t.Description, "-")),
 		}, selected)
 	}
 	it := t.Items[r.item]

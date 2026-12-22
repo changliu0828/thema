@@ -131,16 +131,18 @@ func TestLatest(t *testing.T) {
 	if got := latest(); got != ts1 {
 		t.Fatalf("two items: got %q, want %q", got, ts1)
 	}
-	// An archived topic still counts.
-	mustRun(t, db, "archive", "t1")
-	if got := latest(); got != ts1 {
-		t.Fatalf("archived topic: got %q, want %q", got, ts1)
-	}
 	// A topic status sets the topic time to now, which is newer.
 	mustRun(t, db, "add", "t2")
 	mustRun(t, db, "status", "t2", "todo")
 	if got := latest(); got <= ts1 {
 		t.Fatalf("after status: got %q, want a time after %q", got, ts1)
+	}
+	// The items of an archived topic still count.
+	const future = "2099-01-01T00:00:00Z"
+	mustRun(t, db, "status", "t1", "archived")
+	mustRun(t, db, "item", "put", "t1", "--url", url1, "--source", "github", "--description", "x", "--updated", future)
+	if got := latest(); got != future {
+		t.Fatalf("archived topic: got %q, want %q", got, future)
 	}
 	mustFail(t, db, "usage: thema latest", "latest", "extra")
 }
@@ -201,19 +203,16 @@ func TestDeleteTopicRemovesItsItems(t *testing.T) {
 	mustRun(t, db, "item", "put", "b", "--url", url2, "--source", "slack", "--description", "y", "--updated", ts1)
 	// The name is free again too. An archived topic can be deleted as well.
 	mustRun(t, db, "add", "a")
-	mustRun(t, db, "archive", "a")
+	mustRun(t, db, "status", "a", "archived")
 	mustRun(t, db, "delete", "topic", "a")
 }
 
-func TestArchiveHidesTopicFromLs(t *testing.T) {
+func TestArchivedStatusHidesTopicFromLs(t *testing.T) {
 	db := newDB(t)
 	mustRun(t, db, "add", "a")
 	mustRun(t, db, "add", "b")
 	mustRun(t, db, "item", "put", "a", "--url", url1, "--source", "github", "--description", "x", "--updated", ts1)
-	if out := mustRun(t, db, "archive", "a"); out != `archived topic "a"`+"\n" {
-		t.Fatalf("unexpected output: %q", out)
-	}
-	mustRun(t, db, "archive", "a") // archiving twice is fine
+	mustRun(t, db, "status", "a", "archived")
 
 	var topics []Topic
 	if err := json.Unmarshal([]byte(mustRun(t, db, "ls", "--json")), &topics); err != nil {
@@ -230,19 +229,16 @@ func TestArchiveHidesTopicFromLs(t *testing.T) {
 	}
 }
 
-func TestUnarchiveShowsTopicInLsAgain(t *testing.T) {
+func TestAnotherStatusShowsArchivedTopicInLsAgain(t *testing.T) {
 	db := newDB(t)
 	mustRun(t, db, "add", "a")
-	mustRun(t, db, "archive", "a")
+	mustRun(t, db, "status", "a", "archived")
 	if out := mustRun(t, db, "ls"); out != "no topics\n" {
 		t.Fatalf("archived topic is still listed: %q", out)
 	}
-	if out := mustRun(t, db, "unarchive", "a"); out != `unarchived topic "a"`+"\n" {
-		t.Fatalf("unexpected output: %q", out)
-	}
-	mustRun(t, db, "unarchive", "a") // unarchiving twice is fine
+	mustRun(t, db, "status", "a", "todo")
 	if out := mustRun(t, db, "ls"); !strings.HasPrefix(out, "a  ") {
-		t.Fatalf("topic is not listed after unarchive: %q", out)
+		t.Fatalf("topic is not listed after the new status: %q", out)
 	}
 }
 
@@ -423,10 +419,6 @@ func TestErrors(t *testing.T) {
 		{"bad updated", "RFC 3339", []string{"item", "put", "t1", "--url", url1, "--source", "github", "--description", "x", "--updated", "yesterday"}},
 		{"missing url", "required", []string{"item", "put", "t1", "--source", "github", "--description", "x", "--updated", ts1}},
 		{"unknown item command", "usage", []string{"item", "nope", "t1"}},
-		{"archive unknown topic", "not found", []string{"archive", "nope"}},
-		{"archive without topic", "usage", []string{"archive"}},
-		{"unarchive unknown topic", "not found", []string{"unarchive", "nope"}},
-		{"unarchive without topic", "usage", []string{"unarchive"}},
 		{"edit without flags", "usage", []string{"edit", "t1"}},
 		{"edit without topic", "usage", []string{"edit", "-d", "x"}},
 		{"edit unknown topic", "not found", []string{"edit", "nope", "-d", "x"}},

@@ -54,7 +54,9 @@ Run `thema help` for every command and flag. Every command accepts `--json`.
 | `r` | reload |
 | `q` | quit |
 
-The TUI changes only statuses. Add, edit, archive and delete are CLI commands.
+The TUI changes only statuses. Add, edit and delete are CLI commands.
+
+To archive a topic, set its status to `archived`. To restore it, set another status.
 
 ## Statuses
 
@@ -62,7 +64,7 @@ Statuses are fixed values. thema rejects anything else.
 
 | Kind | Statuses |
 | --- | --- |
-| topic | todo, in-progress, waiting, done |
+| topic | todo, in-progress, waiting, done, archived |
 | github | draft, open, approved, merged, closed |
 | jira | todo, in-progress, done, closed |
 | slack | open, resolved |
