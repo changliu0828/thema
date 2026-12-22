@@ -471,19 +471,19 @@ func (m *model) line(r row, nameWidth int, selected bool) string {
 			marker = "▾ "
 		}
 		status := cmp.Or(t.Status, "-")
-		text, mark, desc := plain, statusMark("", t.Status), cmp.Or(t.Description, "-")
+		text := plain
 		if t.Status == statusArchived {
-			// An archived topic is all grey. statusMark is grey already.
+			// An archived topic is all grey.
 			text = func(s string) seg { return with(faintStyle, s) }
 		}
 		return m.fit([]seg{
 			text(marker + pad(t.Name, nameWidth) + "  "),
 			with(faintStyle, pad(strconv.FormatInt(t.ID, 10), idWidth)+"  "),
-			mark,
+			statusMark("", t.Status),
 			text(pad(status, statusWidth)),
 			with(faintStyle, "  "+pad(dateTime(deref(t.LastUpdatedAt)), dateTimeWidth)+"  "+pad(dateTime(t.CreatedAt), dateTimeWidth)+"  "),
 			text(pad(dueText(t.Due), dueWidth) + "  "),
-			text(desc),
+			text(cmp.Or(t.Description, "-")),
 		}, selected)
 	}
 	it := t.Items[r.item]

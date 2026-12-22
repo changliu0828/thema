@@ -106,19 +106,6 @@ func TestStatusReplacesPreviousAndUpdatesTime(t *testing.T) {
 	}
 }
 
-// setTopicTime overwrites the update time of a topic, which the CLI always sets to now.
-func setTopicTime(t *testing.T, db, topic, at string) {
-	t.Helper()
-	s, err := OpenStore(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = s.db.Close() }()
-	if _, err := s.db.Exec(`UPDATE topics SET last_updated_at = ? WHERE name = ?`, at, topic); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestLatest(t *testing.T) {
 	db := newDB(t)
 	latest := func() string { return strings.TrimSpace(mustRun(t, db, "latest")) }
@@ -144,17 +131,18 @@ func TestLatest(t *testing.T) {
 	if got := latest(); got != ts1 {
 		t.Fatalf("two items: got %q, want %q", got, ts1)
 	}
-	// An archived topic still counts. Its own time is put in the past, so that its items hold the newest time.
-	mustRun(t, db, "status", "t1", "archived")
-	setTopicTime(t, db, "t1", "2020-01-01T00:00:00Z")
-	if got := latest(); got != ts1 {
-		t.Fatalf("archived topic: got %q, want %q", got, ts1)
-	}
 	// A topic status sets the topic time to now, which is newer.
 	mustRun(t, db, "add", "t2")
 	mustRun(t, db, "status", "t2", "todo")
 	if got := latest(); got <= ts1 {
 		t.Fatalf("after status: got %q, want a time after %q", got, ts1)
+	}
+	// The items of an archived topic still count.
+	const future = "2099-01-01T00:00:00Z"
+	mustRun(t, db, "status", "t1", "archived")
+	mustRun(t, db, "item", "put", "t1", "--url", url1, "--source", "github", "--description", "x", "--updated", future)
+	if got := latest(); got != future {
+		t.Fatalf("archived topic: got %q, want %q", got, future)
 	}
 	mustFail(t, db, "usage: thema latest", "latest", "extra")
 }

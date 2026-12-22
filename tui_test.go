@@ -326,10 +326,10 @@ func TestTUIOpenOnlyWebLinks(t *testing.T) {
 	}
 }
 
-func TestTUIHasNoDeleteOrArchiveKeys(t *testing.T) {
+func TestTUIIgnoresUnboundKeys(t *testing.T) {
 	m, db := tuiModel(t)
 	before := mustRun(t, db, "ls")
-	// x, d and u delete or archive in no way in the TUI. Only the status can change, with s.
+	// x, d and u do nothing. Only s changes data.
 	press(m, "x", "d", "u", "space", "j", "x", "d", "u", "k", "x", "d", "u")
 	if after := mustRun(t, db, "ls"); after != before {
 		t.Fatalf("the TUI changed the data:\n%s\n%s", before, after)
